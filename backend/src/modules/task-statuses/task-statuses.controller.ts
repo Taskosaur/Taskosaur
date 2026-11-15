@@ -66,17 +66,18 @@ export class TaskStatusesController {
   @ApiOperation({ summary: 'Get all task statuses' })
   @ApiResponse({ status: 200, description: 'List of task statuses' })
   async findAll(
+    @CurrentUser() user: any,
     @Query('workflowId') workflowId?: string,
     @Query('organizationId') organizationId?: string,
   ) {
-    return this.taskStatusesService.findAll(workflowId, organizationId);
+    return this.taskStatusesService.findAll(user.id as string, workflowId, organizationId);
   }
   @Get('project')
   @ApiOperation({ summary: 'Get task statuses by project slug' })
   @ApiQuery({ name: 'projectId', required: true, description: 'Project ID to get statuses for' })
   @ApiResponse({ status: 200, description: 'List of task statuses for the project' })
-  findTaskStatusByProjectSlug(@Query('projectId') projectId: string) {
-    return this.taskStatusesService.findTaskStatusByProjectSlug(projectId);
+  findTaskStatusByProjectSlug(@Query('projectId') projectId: string, @CurrentUser() user: any) {
+    return this.taskStatusesService.findTaskStatusByProjectSlug(projectId, user.id as string);
   }
   @Patch('positions')
   @ApiOperation({
@@ -101,8 +102,8 @@ export class TaskStatusesController {
   })
   @ApiOperation({ summary: 'Get deleted task statuses' })
   @ApiResponse({ status: 200, description: 'List of soft-deleted task statuses' })
-  async findDeleted(@Query('workflowId') workflowId?: string) {
-    return this.taskStatusesService.findDeleted(workflowId);
+  async findDeleted(@CurrentUser() user: any, @Query('workflowId') workflowId?: string) {
+    return this.taskStatusesService.findDeleted(user.id as string, workflowId);
   }
 
   @Get(':id')
@@ -110,8 +111,8 @@ export class TaskStatusesController {
   @ApiParam({ name: 'id', description: 'Task status ID (UUID)' })
   @ApiResponse({ status: 200, description: 'Task status details' })
   @ApiResponse({ status: 404, description: 'Task status not found' })
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.taskStatusesService.findOne(id);
+  findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    return this.taskStatusesService.findOne(id, user.id as string);
   }
 
   @Patch(':id/restore')

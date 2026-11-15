@@ -5,7 +5,7 @@ import {
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
-import { TaskStatus, Role } from '@prisma/client';
+import { TaskStatus, Role, Prisma, ProjectVisibility } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateTaskStatusDto, CreateTaskStatusFromProjectDto } from './dto/create-task-status.dto';
 import { UpdateTaskStatusDto } from './dto/update-task-status.dto';
@@ -66,6 +66,63 @@ export class TaskStatusesService {
         `This action requires the ${minRole} role or higher in this organization`,
       );
     }
+  }
+
+  // The organizations the caller can see: the ones they own plus the ones they
+  // hold a membership row in. Used to scope a list request that carries no
+  // filter, instead of letting an absent filter mean "every tenant".
+  private async accessibleOrganizationIds(userId: string): Promise<string[]> {
+    const [owned, memberships] = await Promise.all([
+      this.prisma.organization.findMany({ where: { ownerId: userId }, select: { id: true } }),
+      this.prisma.organizationMember.findMany({
+        where: { userId },
+        select: { organizationId: true },
+      }),
+    ]);
+    return Array.from(
+      new Set([...owned.map((o) => o.id), ...memberships.map((m) => m.organizationId)]),
+    );
+  }
+
+  private async assertOrgMember(organizationId: string, userId: string): Promise<void> {
+    const actor = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true },
+    });
+    if (actor?.role === Role.SUPER_ADMIN) return;
+
+    const organization = await this.prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { ownerId: true },
+    });
+    if (!organization) {
+      throw new NotFoundException('Organization not found');
+    }
+    if (organization.ownerId === userId) return;
+
+    const membership = await this.prisma.organizationMember.findUnique({
+      where: { userId_organizationId: { userId, organizationId } },
+      select: { role: true },
+    });
+    if (!membership) {
+      throw new ForbiddenException('You are not a member of this organization');
+    }
+  }
+
+  /**
+   * Scopes a list query that was given no tenant filter.
+   *
+   * An absent filter used to build an empty `where`, which returned every
+   * organization's rows. It now narrows to the caller's own organizations, the
+   * way the workflows module already did.
+   */
+  private async tenantScopeForList(userId: string): Promise<Prisma.TaskStatusWhereInput> {
+    const actor = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true },
+    });
+    if (actor?.role === Role.SUPER_ADMIN) return {};
+    return { workflow: { organizationId: { in: await this.accessibleOrganizationIds(userId) } } };
   }
 
   private async assertOrgMemberForStatus(
@@ -183,15 +240,30 @@ export class TaskStatusesService {
     }
   }
 
-  findAll(workflowId?: string, organizationId?: string): Promise<TaskStatus[]> {
-    const whereClause: any = { deletedAt: null };
+  /**
+   * The scope parameters are optional, so this has to decide what an absent one
+   * means. It used to mean "no filter", which returned every organization's
+   * statuses, each with its workflow and organization identity, to any
+   * authenticated caller. It now means "the caller's own organizations", and a
+   * supplied filter is checked rather than trusted.
+   */
+  async findAll(
+    userId: string,
+    workflowId?: string,
+    organizationId?: string,
+  ): Promise<TaskStatus[]> {
+    const whereClause: Prisma.TaskStatusWhereInput = { deletedAt: null };
 
     if (workflowId) {
+      await this.assertOrgMemberForWorkflow(workflowId, userId);
       whereClause.workflowId = workflowId;
     } else if (organizationId) {
+      await this.assertOrgMember(organizationId, userId);
       whereClause.workflow = {
         organizationId: organizationId,
       };
+    } else {
+      Object.assign(whereClause, await this.tenantScopeForList(userId));
     }
 
     return this.prisma.taskStatus.findMany({
@@ -228,7 +300,12 @@ export class TaskStatusesService {
     });
   }
 
-  async findOne(id: string): Promise<TaskStatus> {
+  async findOne(id: string, userId: string): Promise<TaskStatus> {
+    // Membership in the owning organization, so a status UUID from another
+    // tenant cannot be read directly. The helper already existed; this read
+    // simply never called it.
+    await this.assertOrgMemberForStatus(id, userId);
+
     const taskStatus = await this.prisma.taskStatus.findUnique({
       where: { id, deletedAt: null },
       include: {
@@ -472,12 +549,23 @@ export class TaskStatusesService {
     }
   }
 
-  async findTaskStatusByProjectSlug(projectId: string): Promise<TaskStatus[]> {
+  async findTaskStatusByProjectSlug(projectId: string, userId: string): Promise<TaskStatus[]> {
     const project = await this.prisma.project.findUnique({
       where: { id: projectId },
     });
     if (!project) {
       return [];
+    }
+    // Any project id used to return its workflow's statuses. The workflow is
+    // organization-scoped, so checking membership through it covers this.
+    //
+    // A PUBLIC project is the deliberate exception: its board is meant to be
+    // readable, the unauthenticated public API already serves these statuses
+    // for it, and the frontend loads a project board through this route. Both
+    // reports exclude that case; what they are about is private projects and
+    // workflows that no project uses.
+    if (project.visibility !== ProjectVisibility.PUBLIC) {
+      await this.assertOrgMemberForWorkflow(project.workflowId, userId);
     }
     return this.prisma.taskStatus.findMany({
       where: { workflowId: project.workflowId, deletedAt: null },
@@ -508,10 +596,21 @@ export class TaskStatusesService {
     });
   }
 
-  async findDeleted(workflowId?: string): Promise<TaskStatus[]> {
-    const whereClause = workflowId
-      ? { workflowId, deletedAt: { not: null } }
-      : { deletedAt: { not: null } };
+  /**
+   * This one also joins deletedByUser, so an unscoped answer handed out the
+   * email address and name of whoever deleted a status in any organization,
+   * which is the same cross-tenant directory data the member endpoints stopped
+   * exposing. It is scoped the same way as findAll.
+   */
+  async findDeleted(userId: string, workflowId?: string): Promise<TaskStatus[]> {
+    const whereClause: Prisma.TaskStatusWhereInput = { deletedAt: { not: null } };
+
+    if (workflowId) {
+      await this.assertOrgMemberForWorkflow(workflowId, userId);
+      whereClause.workflowId = workflowId;
+    } else {
+      Object.assign(whereClause, await this.tenantScopeForList(userId));
+    }
 
     return this.prisma.taskStatus.findMany({
       where: whereClause,
