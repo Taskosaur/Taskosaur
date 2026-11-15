@@ -2,6 +2,13 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CryptoService } from '../../common/crypto.service';
 
+/**
+ * What a global encrypted value looks like over the HTTP API. Same string the
+ * admin config page uses, so the admin save path's existing guard against
+ * writing a masked value back still matches.
+ */
+export const MASKED_SETTING_VALUE = '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
+
 @Injectable()
 export class SettingsService {
   constructor(
@@ -10,13 +17,14 @@ export class SettingsService {
   ) {}
 
   /**
-   * Get a setting value, prioritizing user-specific settings over global ones
-   * @param key The setting key to retrieve
-   * @param userId Optional user ID to retrieve user-specific settings
-   * @param defaultValue Default value if setting is not found
+   * Locates a setting without decrypting it, user-specific row first and the
+   * global row as the fallback. Shared by the trusted read below and the
+   * user-facing one, so the two cannot drift apart over which row they found.
    */
-  async get(key: string, userId?: string, defaultValue?: string): Promise<string | null> {
-    // First try to get user-specific setting
+  private async resolve(
+    key: string,
+    userId?: string,
+  ): Promise<{ value: string | null; isEncrypted: boolean; isGlobal: boolean } | null> {
     if (userId) {
       const userSetting = await this.prisma.settings.findUnique({
         where: {
@@ -29,9 +37,11 @@ export class SettingsService {
       });
 
       if (userSetting) {
-        return userSetting.isEncrypted && userSetting.value
-          ? this.crypto.decrypt(userSetting.value)
-          : userSetting.value;
+        return {
+          value: userSetting.value,
+          isEncrypted: userSetting.isEncrypted,
+          isGlobal: false,
+        };
       }
     }
 
@@ -44,13 +54,67 @@ export class SettingsService {
       },
     });
 
-    const finalValue = globalSetting?.value ?? defaultValue ?? null;
+    if (!globalSetting) {
+      return null;
+    }
 
-    if (globalSetting?.isEncrypted && finalValue) {
+    return {
+      value: globalSetting.value,
+      isEncrypted: globalSetting.isEncrypted,
+      isGlobal: true,
+    };
+  }
+
+  /**
+   * Get a setting value, prioritizing user-specific settings over global ones.
+   *
+   * This is the trusted, in-process read: it decrypts whatever it finds, and
+   * the mail sender and the OIDC client depend on that. It must not be called
+   * on behalf of an HTTP caller; getForCaller is the one for that.
+   *
+   * @param key The setting key to retrieve
+   * @param userId Optional user ID to retrieve user-specific settings
+   * @param defaultValue Default value if setting is not found
+   */
+  async get(key: string, userId?: string, defaultValue?: string): Promise<string | null> {
+    const found = await this.resolve(key, userId);
+
+    const finalValue = found?.value ?? defaultValue ?? null;
+
+    if (found?.isEncrypted && finalValue) {
       return this.crypto.decrypt(finalValue);
     }
 
     return finalValue;
+  }
+
+  /**
+   * The read behind GET /settings/:key.
+   *
+   * A caller's own setting is their own, so it is decrypted as before. A global
+   * encrypted value is not: those are instance secrets written by the admin
+   * config page, smtp_pass and sso_client_secret among them, and this endpoint
+   * is reachable by any authenticated user. It used to return them in
+   * plaintext, which handed every member the mail relay password and the
+   * OIDC client secret. It now reports that a value is set without disclosing
+   * it, the way the admin API already did.
+   */
+  async getForCaller(key: string, userId: string, defaultValue?: string): Promise<string | null> {
+    const found = await this.resolve(key, userId);
+
+    if (!found) {
+      return defaultValue ?? null;
+    }
+
+    if (found.isGlobal && found.isEncrypted) {
+      return found.value ? MASKED_SETTING_VALUE : found.value;
+    }
+
+    if (found.isEncrypted && found.value) {
+      return this.crypto.decrypt(found.value);
+    }
+
+    return found.value;
   }
 
   /**
@@ -220,6 +284,36 @@ export class SettingsService {
 
     // Combine user-specific and global settings (user-specific take precedence)
     return [...userSettingsWithFlag, ...globalSettingsWithFlag];
+  }
+
+  /**
+   * The listing behind GET /settings.
+   *
+   * Same rule as getForCaller: the caller's own values come back as they are,
+   * and a global encrypted value is withheld. getAll decrypts everything it
+   * finds, including the global secrets, so this endpoint was handing them to
+   * any authenticated user, by category or in bulk.
+   */
+  async getAllForCaller(
+    userId: string,
+    category?: string,
+  ): Promise<
+    Array<{
+      key: string;
+      value: string | null;
+      description: string | null;
+      category: string;
+      isUserSpecific: boolean;
+      isEncrypted: boolean;
+    }>
+  > {
+    const settings = await this.getAll(userId, category);
+
+    return settings.map((setting) =>
+      !setting.isUserSpecific && setting.isEncrypted && setting.value
+        ? { ...setting, value: MASKED_SETTING_VALUE }
+        : setting,
+    );
   }
 
   /**
