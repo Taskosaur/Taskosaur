@@ -637,6 +637,27 @@ export class WorkspacesService {
         throw new NotFoundException('Workspace not found');
       }
 
+      // organizationId is settable on this DTO, because UpdateWorkspaceDto
+      // extends PartialType(CreateWorkspaceDto), and it was spread into the
+      // update. Only the workspace in the path was authorized, so a user could
+      // re-parent their own workspace under any organization whose id they
+      // knew. The organization a workspace belongs to is not a movable
+      // property: its projects, workflows and members all hang off it.
+      //
+      // This sits before the branch on parentWorkspaceId because both branches
+      // build their payload from this DTO, and a guard inside only one of them
+      // would leave the other open.
+      //
+      // An unchanged value is accepted, since clients built on these DTOs echo
+      // the whole object back on a PATCH.
+      if (
+        updateWorkspaceDto.organizationId &&
+        updateWorkspaceDto.organizationId !== currentWorkspace.organizationId
+      ) {
+        throw new ForbiddenException('A workspace cannot be moved to another organization');
+      }
+      delete updateWorkspaceDto.organizationId;
+
       // If slug is being updated, validate uniqueness in the organization
       if (updateWorkspaceDto.slug && updateWorkspaceDto.slug !== currentWorkspace.slug) {
         const existingWorkspace = await this.prisma.workspace.findUnique({

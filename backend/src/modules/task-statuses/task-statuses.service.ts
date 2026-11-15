@@ -368,6 +368,22 @@ export class TaskStatusesService {
     userId: string,
   ): Promise<TaskStatus> {
     await this.assertOrgMemberForStatus(id, userId, Role.MANAGER);
+
+    // workflowId is settable on this DTO and was written straight through,
+    // while only the status's current workflow was authorized. That let a
+    // status be moved onto another organization's workflow, where it then
+    // showed up in the status list of every project using it. The create path
+    // authorizes the workflowId it is given; so does this now.
+    if (updateTaskStatusDto.workflowId) {
+      const current = await this.prisma.taskStatus.findUnique({
+        where: { id },
+        select: { workflowId: true },
+      });
+      if (current && updateTaskStatusDto.workflowId !== current.workflowId) {
+        await this.assertOrgMemberForWorkflow(updateTaskStatusDto.workflowId, userId, Role.MANAGER);
+      }
+    }
+
     try {
       const taskStatus = await this.prisma.taskStatus.update({
         where: { id },

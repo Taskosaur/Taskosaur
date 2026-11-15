@@ -197,21 +197,12 @@ export class TasksService {
       if (taskData.customFields)
         taskCreateData.customFields = sanitizeObject(taskData.customFields);
       if (taskData.parentTaskId) {
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        // Scoped to the project the task is being created in, which the caller
+        // has already been authorized against.
+        taskCreateData.parentTaskId = await this.resolveParentTaskId(
           taskData.parentTaskId,
+          createTaskDto.projectId,
         );
-        if (!isUuid) {
-          const parentTask = await tx.task.findFirst({
-            where: { slug: taskData.parentTaskId },
-            select: { id: true },
-          });
-          if (!parentTask) {
-            throw new NotFoundException(`Parent task with slug ${taskData.parentTaskId} not found`);
-          }
-          taskCreateData.parentTaskId = parentTask.id;
-        } else {
-          taskCreateData.parentTaskId = taskData.parentTaskId;
-        }
       }
       if (taskData.completedAt !== undefined) taskCreateData.completedAt = taskData.completedAt;
       if (taskData.allowEmailReplies !== undefined)
@@ -644,21 +635,12 @@ export class TasksService {
       if (taskData.customFields)
         taskCreateData.customFields = sanitizeObject(taskData.customFields);
       if (taskData.parentTaskId) {
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        // Scoped to the project the task is being created in, which the caller
+        // has already been authorized against.
+        taskCreateData.parentTaskId = await this.resolveParentTaskId(
           taskData.parentTaskId,
+          createTaskDto.projectId,
         );
-        if (!isUuid) {
-          const parentTask = await tx.task.findFirst({
-            where: { slug: taskData.parentTaskId },
-            select: { id: true },
-          });
-          if (!parentTask) {
-            throw new NotFoundException(`Parent task with slug ${taskData.parentTaskId} not found`);
-          }
-          taskCreateData.parentTaskId = parentTask.id;
-        } else {
-          taskCreateData.parentTaskId = taskData.parentTaskId;
-        }
       }
       if (taskData.completedAt !== undefined) taskCreateData.completedAt = taskData.completedAt;
       if (taskData.allowEmailReplies !== undefined)
@@ -2622,6 +2604,36 @@ export class TasksService {
     return this.findOne(task.id, userId);
   }
 
+  /**
+   * Resolves a parent task reference, by id or by slug, inside one project.
+   *
+   * The lookup used to be `findFirst({ where: { slug } })` over every
+   * organization, with the parent's title echoed back in the response, so
+   * guessing a slug such as AR-1 read another tenant's task titles. Slugs are
+   * not secret: the default prefix is taken from the initials of the project
+   * name and the counter starts at 1.
+   *
+   * A subtask belongs to the same project as its parent, which is what makes
+   * the project the right boundary here. A reference outside it is reported as
+   * simply not found, so nothing is disclosed either way.
+   */
+  private async resolveParentTaskId(reference: string, projectId: string): Promise<string> {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      reference,
+    );
+
+    const parentTask = await this.prisma.task.findFirst({
+      where: isUuid ? { id: reference, projectId } : { slug: reference, projectId },
+      select: { id: true },
+    });
+
+    if (!parentTask) {
+      throw new NotFoundException(`Parent task ${reference} not found in this project`);
+    }
+
+    return parentTask.id;
+  }
+
   async update(id: string, updateTaskDto: UpdateTaskDto, userId: string): Promise<Task> {
     const {
       canChange,
@@ -2709,23 +2721,31 @@ export class TasksService {
       } = updateTaskDto;
       const updateData: any = { ...taskData };
 
-      // Resolve parentTaskId if it's a slug
-      if (parentTaskId) {
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-          parentTaskId,
+      // projectId is a settable field on this DTO, because UpdateTaskDto
+      // extends PartialType(CreateTaskDto), and it used to be written straight
+      // through. Only the task in the path was authorized, so a user could
+      // move their own task into any project whose id they knew, including
+      // another organization's. Re-parenting is authorized against the
+      // destination the same way creating a task there would be.
+      const destinationProjectId: string = updateData.projectId ?? taskFromAccess.projectId;
+      if (updateData.projectId && updateData.projectId !== taskFromAccess.projectId) {
+        const destination = await this.accessControl.getProjectAccess(
+          updateData.projectId as string,
+          userId,
         );
-        if (!isUuid) {
-          const parentTask = await this.prisma.task.findFirst({
-            where: { slug: parentTaskId },
-            select: { id: true },
-          });
-          if (!parentTask) {
-            throw new NotFoundException(`Parent task with slug ${parentTaskId} not found`);
-          }
-          updateData.parentTaskId = parentTask.id;
-        } else {
-          updateData.parentTaskId = parentTaskId;
+        if (!destination.canChange) {
+          throw new ForbiddenException(
+            'Insufficient permissions to move this task into the target project',
+          );
         }
+      }
+
+      // Resolve parentTaskId, within the project the task will be in.
+      if (parentTaskId) {
+        updateData.parentTaskId = await this.resolveParentTaskId(
+          parentTaskId,
+          destinationProjectId,
+        );
       } else if (parentTaskId === null) {
         updateData.parentTaskId = null;
       }

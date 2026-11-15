@@ -895,6 +895,60 @@ export class ProjectsService {
       throw new ForbiddenException('Insufficient permissions to update project');
     }
 
+    // workspaceId and workflowId are settable on this DTO, because
+    // UpdateProjectDto extends PartialType(CreateProjectDto), and the whole
+    // DTO was spread into the update. Only the project in the path was
+    // authorized, so either field could be pointed at another organization,
+    // which listed the caller's project inside a foreign workspace. The create
+    // path checks both; this is the same pair of checks on the update path.
+    const current = await this.prisma.project.findUnique({
+      where: { id },
+      select: { workspaceId: true, workspace: { select: { organizationId: true } } },
+    });
+    if (!current) {
+      throw new NotFoundException('Project not found');
+    }
+
+    let owningOrganizationId = current.workspace.organizationId;
+
+    if (updateProjectDto.workspaceId && updateProjectDto.workspaceId !== current.workspaceId) {
+      const destination = await this.prisma.workspace.findUnique({
+        where: { id: updateProjectDto.workspaceId },
+        select: { organizationId: true },
+      });
+      if (!destination) {
+        throw new NotFoundException('Target workspace not found');
+      }
+      if (destination.organizationId !== current.workspace.organizationId) {
+        throw new ForbiddenException(
+          'A project cannot be moved to a workspace in another organization',
+        );
+      }
+      const workspaceAccess = await this.accessControl.getWorkspaceAccess(
+        updateProjectDto.workspaceId,
+        userId,
+      );
+      if (!workspaceAccess.isElevated) {
+        throw new ForbiddenException('Insufficient permissions on the target workspace');
+      }
+      owningOrganizationId = destination.organizationId;
+    }
+
+    if (updateProjectDto.workflowId) {
+      const workflow = await this.prisma.workflow.findUnique({
+        where: { id: updateProjectDto.workflowId },
+        select: { organizationId: true },
+      });
+      if (!workflow) {
+        throw new NotFoundException('Custom workflow not found');
+      }
+      if (workflow.organizationId !== owningOrganizationId) {
+        throw new ForbiddenException(
+          'Custom workflow must belong to the same organization as the workspace',
+        );
+      }
+    }
+
     try {
       return await this.prisma.project.update({
         where: { id },
