@@ -60,6 +60,103 @@ export class InvitationsService {
     }
   }
 
+  // The organization an invitation ultimately belongs to, whichever of the
+  // three scope columns it was created against.
+  private async owningOrganizationIdForScope(scope: {
+    organizationId?: string | null;
+    workspaceId?: string | null;
+    projectId?: string | null;
+  }): Promise<string | null> {
+    if (scope.organizationId) return scope.organizationId;
+
+    if (scope.workspaceId) {
+      const workspace = await this.prisma.workspace.findUnique({
+        where: { id: scope.workspaceId },
+        select: { organizationId: true },
+      });
+      return workspace?.organizationId ?? null;
+    }
+
+    if (scope.projectId) {
+      const project = await this.prisma.project.findUnique({
+        where: { id: scope.projectId },
+        select: { workspace: { select: { organizationId: true } } },
+      });
+      return project?.workspace?.organizationId ?? null;
+    }
+
+    return null;
+  }
+
+  /**
+   * The caller's strongest elevated authority over an existing invitation's
+   * scope, considering the scope itself and every ancestor up to the owning
+   * organization. This is the same rule assertCanInvite applies on the create
+   * path, expressed for a scope that already exists rather than a DTO.
+   */
+  private async resolveScopeAuthority(
+    scope: {
+      organizationId?: string | null;
+      workspaceId?: string | null;
+      projectId?: string | null;
+    },
+    userId: string,
+  ): Promise<AccessResult | null> {
+    const candidates: AccessResult[] = [];
+
+    if (scope.projectId) {
+      const p = await this.elevatedAccessOrNull(() =>
+        this.accessControl.getProjectAccess(scope.projectId as string, userId),
+      );
+      if (p) candidates.push(p);
+    }
+    if (scope.workspaceId) {
+      const w = await this.elevatedAccessOrNull(() =>
+        this.accessControl.getWorkspaceAccess(scope.workspaceId as string, userId),
+      );
+      if (w) candidates.push(w);
+    }
+
+    const owningOrgId = await this.owningOrganizationIdForScope(scope);
+    if (owningOrgId) {
+      const o = await this.elevatedAccessOrNull(() =>
+        this.accessControl.getOrgAccess(owningOrgId, userId),
+      );
+      if (o) candidates.push(o);
+    }
+
+    if (candidates.length === 0) return null;
+    return candidates.reduce((best, c) =>
+      c.isSuperAdmin || ROLE_RANK[c.role] > ROLE_RANK[best.role] ? c : best,
+    );
+  }
+
+  /**
+   * Listing, resending and deleting an invitation are all administration of
+   * the scope it belongs to, so they ask for the same authority as issuing one.
+   *
+   * createInvitation was hardened against self-invitation as OWNER; these three
+   * siblings on the same controller were left checking nothing but the id, so
+   * any authenticated user could delete another organization's pending
+   * invitations, rotate one into a fresh token returned in the response, and
+   * enumerate invitee email addresses.
+   */
+  private async assertCanManageInvitations(
+    scope: {
+      organizationId?: string | null;
+      workspaceId?: string | null;
+      projectId?: string | null;
+    },
+    userId: string,
+  ): Promise<void> {
+    const access = await this.resolveScopeAuthority(scope, userId);
+    if (!access) {
+      throw new ForbiddenException(
+        'You do not have permission to manage invitations for this scope',
+      );
+    }
+  }
+
   // The inviter's strongest elevated authority over the target, considering the
   // scope itself and every ancestor up to the owning organization (an org admin
   // may invite into any workspace/project it contains).
@@ -313,7 +410,7 @@ export class InvitationsService {
 
     return { ...invitation, emailSent };
   }
-  async deleteInvitation(invitationId: string) {
+  async deleteInvitation(invitationId: string, userId: string) {
     const invitation = await this.prisma.invitation.findUnique({
       where: { id: invitationId },
     });
@@ -321,6 +418,10 @@ export class InvitationsService {
     if (!invitation) {
       throw new NotFoundException('Invitation not found');
     }
+
+    // Membership and role in the scope the invitation belongs to. Without this,
+    // any authenticated user could cancel another organization's onboarding.
+    await this.assertCanManageInvitations(invitation, userId);
 
     // Delete from DB
     await this.prisma.invitation.delete({
@@ -812,13 +913,16 @@ export class InvitationsService {
     });
   }
 
-  async getEntityInvitations({
-    entityType,
-    entityId,
-  }: {
-    entityType: 'organization' | 'workspace' | 'project';
-    entityId: string;
-  }) {
+  async getEntityInvitations(
+    {
+      entityType,
+      entityId,
+    }: {
+      entityType: 'organization' | 'workspace' | 'project';
+      entityId: string;
+    },
+    userId: string,
+  ) {
     const whereClause: any = {
       status: {
         in: [InvitationStatus.PENDING, InvitationStatus.DECLINED, InvitationStatus.EXPIRED],
@@ -833,8 +937,20 @@ export class InvitationsService {
     } else if (entityType === 'project') {
       whereClause.projectId = entityId;
     } else {
-      throw new Error('Invalid entity type');
+      throw new BadRequestException('Invalid entity type');
     }
+
+    // The entity id came straight from the URL and was never checked against
+    // the caller, so this returned every pending, declined and expired
+    // invitee email address for any organization, workspace or project id.
+    await this.assertCanManageInvitations(
+      {
+        organizationId: entityType === 'organization' ? entityId : null,
+        workspaceId: entityType === 'workspace' ? entityId : null,
+        projectId: entityType === 'project' ? entityId : null,
+      },
+      userId,
+    );
 
     /**
      * 1. Auto-update PENDING invitations that are expired
@@ -851,9 +967,22 @@ export class InvitationsService {
     /**
      * 2. Return invitations (INCLUDING expired)
      */
+    // An explicit select, because `include` alone returns every scalar column
+    // and that put each invitation's live `token` in the listing.
     return this.prisma.invitation.findMany({
       where: whereClause,
-      include: {
+      select: {
+        id: true,
+        inviteeEmail: true,
+        role: true,
+        status: true,
+        expiresAt: true,
+        createdAt: true,
+        updatedAt: true,
+        inviterId: true,
+        organizationId: true,
+        workspaceId: true,
+        projectId: true,
         inviter: {
           select: {
             id: true,
@@ -964,6 +1093,12 @@ export class InvitationsService {
     if (!invitation) {
       throw new NotFoundException('Invitation not found');
     }
+
+    // Before the token is rotated, not after. Calling resend on someone else's
+    // invitation used to mint a fresh, valid token and return it in the
+    // response body, which is a live credential for joining that scope.
+    await this.assertCanManageInvitations(invitation, userId);
+
     if (invitation.status === 'DECLINED') {
       throw new BadRequestException(`Cannot resend ${invitation.status.toLowerCase()} invitation`);
     }
@@ -1011,11 +1146,19 @@ export class InvitationsService {
 
     this.logger.log(`Resent invitation ${invitationId} to ${updatedInvitation.inviteeEmail}`);
 
+    // The token goes to the invitee by email and nowhere else. This was the
+    // raw Prisma update result, so the new token travelled back in the
+    // response body of whoever called resend.
+    const invitationWithoutToken: Omit<typeof updatedInvitation, 'token'> & { token?: string } = {
+      ...updatedInvitation,
+    };
+    delete invitationWithoutToken.token;
+
     return {
       message: emailSent
         ? 'Invitation resent successfully'
         : 'Invitation updated successfully, but email delivery failed',
-      invitation: updatedInvitation,
+      invitation: invitationWithoutToken,
       emailSent,
       emailError: emailSent ? null : emailError,
     };

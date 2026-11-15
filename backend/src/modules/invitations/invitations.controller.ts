@@ -56,11 +56,16 @@ export class InvitationsController {
   async getEntityInvitations(
     @Param('entityType') entityType: 'organization' | 'workspace' | 'project',
     @Param('entityId') entityId: string,
+    @Req() req: Request,
   ) {
-    return this.invitationsService.getEntityInvitations({
-      entityType,
-      entityId,
-    });
+    const user = getAuthUser(req);
+    return this.invitationsService.getEntityInvitations(
+      {
+        entityType,
+        entityId,
+      },
+      user.id,
+    );
   }
 
   @Post(':id/resend')
@@ -86,8 +91,9 @@ export class InvitationsController {
     includeNewValue: true,
     entityIdName: ['organizationId', 'workspaceId', 'projectId'],
   })
-  async deleteInvitation(@Param('id') id: string) {
-    return this.invitationsService.deleteInvitation(id);
+  async deleteInvitation(@Param('id') id: string, @Req() req: Request) {
+    const user = getAuthUser(req);
+    return this.invitationsService.deleteInvitation(id, user.id);
   }
 
   @Public()
