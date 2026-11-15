@@ -31,14 +31,21 @@ export class CreateTaskDependencyDto {
   @IsNotEmpty()
   blockingTaskId: string;
 
+  /**
+   * Ignored. Attribution is taken from the authenticated caller, because this
+   * field let the creator of a dependency be set to anyone. Still accepted so
+   * that existing clients which send it keep working.
+   */
   @ApiProperty({
-    description: 'ID of the user creating this dependency',
+    description: 'Deprecated and ignored. The dependency is attributed to the authenticated user.',
     example: '123e4567-e89b-12d3-a456-426614174002',
     format: 'uuid',
+    required: false,
+    deprecated: true,
   })
   @IsUUID()
-  @IsNotEmpty()
-  createdBy: string;
+  @IsOptional()
+  createdBy?: string;
 }
 
 export class BulkCreateDependenciesDto {

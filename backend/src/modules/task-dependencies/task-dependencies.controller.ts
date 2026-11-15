@@ -22,6 +22,7 @@ import {
   ApiBearerAuth,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { TaskDependenciesService } from './task-dependencies.service';
 import {
   CreateTaskDependencyDto,
@@ -29,6 +30,11 @@ import {
 } from './dto/create-task-dependency.dto';
 import { UpdateTaskDependencyDto } from './dto/update-task-dependency.dto';
 
+/**
+ * JwtAuthGuard authenticates; it does not authorize. Every handler therefore
+ * passes the caller to the service, which decides what that caller may see and
+ * change. Before this, none of them did, and the service worked from ids alone.
+ */
 @ApiTags('Task Dependencies')
 @ApiBearerAuth('JWT-auth')
 @UseGuards(JwtAuthGuard)
@@ -49,8 +55,11 @@ export class TaskDependenciesController {
   })
   @ApiResponse({ status: 404, description: 'Task not found' })
   @ApiResponse({ status: 409, description: 'Dependency already exists' })
-  create(@Body() createTaskDependencyDto: CreateTaskDependencyDto) {
-    return this.taskDependenciesService.create(createTaskDependencyDto);
+  create(
+    @Body() createTaskDependencyDto: CreateTaskDependencyDto,
+    @CurrentUser() user: { id: string },
+  ) {
+    return this.taskDependenciesService.create(createTaskDependencyDto, user.id);
   }
 
   @Post('bulk')
@@ -64,8 +73,11 @@ export class TaskDependenciesController {
     status: 400,
     description: 'Some dependencies failed to create',
   })
-  createBulk(@Body() bulkCreateDto: BulkCreateDependenciesDto) {
-    return this.taskDependenciesService.createBulk(bulkCreateDto);
+  createBulk(
+    @Body() bulkCreateDto: BulkCreateDependenciesDto,
+    @CurrentUser() user: { id: string },
+  ) {
+    return this.taskDependenciesService.createBulk(bulkCreateDto, user.id);
   }
 
   @Get()
@@ -76,16 +88,19 @@ export class TaskDependenciesController {
     description: 'Filter by project ID',
   })
   @ApiResponse({ status: 200, description: 'List of task dependencies' })
-  findAll(@Query('projectId') projectId?: string) {
-    return this.taskDependenciesService.findAll(projectId);
+  findAll(@CurrentUser() user: { id: string }, @Query('projectId') projectId?: string) {
+    return this.taskDependenciesService.findAll(projectId, user.id);
   }
 
   @Get('stats')
   @ApiOperation({ summary: 'Get dependency statistics for a project' })
   @ApiQuery({ name: 'projectId', required: true, description: 'Project ID' })
   @ApiResponse({ status: 200, description: 'Dependency statistics' })
-  getDependencyStats(@Query('projectId', ParseUUIDPipe) projectId: string) {
-    return this.taskDependenciesService.getDependencyStats(projectId);
+  getDependencyStats(
+    @Query('projectId', ParseUUIDPipe) projectId: string,
+    @CurrentUser() user: { id: string },
+  ) {
+    return this.taskDependenciesService.getDependencyStats(projectId, user.id);
   }
 
   @Get('task/:taskId')
@@ -96,8 +111,8 @@ export class TaskDependenciesController {
     description: 'Task dependencies (what it depends on and what it blocks)',
   })
   @ApiResponse({ status: 404, description: 'Task not found' })
-  getTaskDependencies(@Param('taskId') taskId: string) {
-    return this.taskDependenciesService.getTaskDependencies(taskId);
+  getTaskDependencies(@Param('taskId') taskId: string, @CurrentUser() user: { id: string }) {
+    return this.taskDependenciesService.getTaskDependencies(taskId, user.id);
   }
 
   @Get('task/:taskId/blocked')
@@ -107,8 +122,8 @@ export class TaskDependenciesController {
     status: 200,
     description: 'List of tasks blocked by this task',
   })
-  getBlockedTasks(@Param('taskId') taskId: string) {
-    return this.taskDependenciesService.getBlockedTasks(taskId);
+  getBlockedTasks(@Param('taskId') taskId: string, @CurrentUser() user: { id: string }) {
+    return this.taskDependenciesService.getBlockedTasks(taskId, user.id);
   }
 
   @Get(':id')
@@ -116,8 +131,8 @@ export class TaskDependenciesController {
   @ApiParam({ name: 'id', description: 'Task dependency ID (UUID)' })
   @ApiResponse({ status: 200, description: 'Task dependency details' })
   @ApiResponse({ status: 404, description: 'Task dependency not found' })
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.taskDependenciesService.findOne(id);
+  findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: { id: string }) {
+    return this.taskDependenciesService.findOne(id, user.id);
   }
 
   @Patch(':id')
@@ -136,8 +151,9 @@ export class TaskDependenciesController {
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() updateTaskDependencyDto: UpdateTaskDependencyDto,
+    @CurrentUser() user: { id: string },
   ) {
-    return this.taskDependenciesService.update(id, updateTaskDependencyDto);
+    return this.taskDependenciesService.update(id, updateTaskDependencyDto, user.id);
   }
 
   @Delete(':id')
@@ -149,8 +165,8 @@ export class TaskDependenciesController {
     description: 'Task dependency removed successfully',
   })
   @ApiResponse({ status: 404, description: 'Task dependency not found' })
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.taskDependenciesService.remove(id);
+  remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: { id: string }) {
+    return this.taskDependenciesService.remove(id, user.id);
   }
 
   @Delete('tasks/:dependentTaskId/:blockingTaskId')
@@ -169,7 +185,8 @@ export class TaskDependenciesController {
   removeByTasks(
     @Param('dependentTaskId') dependentTaskId: string,
     @Param('blockingTaskId') blockingTaskId: string,
+    @CurrentUser() user: { id: string },
   ) {
-    return this.taskDependenciesService.removeByTasks(dependentTaskId, blockingTaskId);
+    return this.taskDependenciesService.removeByTasks(dependentTaskId, blockingTaskId, user.id);
   }
 }
