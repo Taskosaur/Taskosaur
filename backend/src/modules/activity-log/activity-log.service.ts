@@ -2,11 +2,15 @@
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { ActivityLog, ActivityType, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AccessControlService } from '../../common/access-control.utils';
 
 @Injectable()
 export class ActivityLogService {
   private readonly logger = new Logger(ActivityLogService.name);
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private accessControl: AccessControlService,
+  ) {}
 
   async logActivity(data: {
     type: ActivityType;
@@ -271,6 +275,7 @@ export class ActivityLogService {
     taskIdOrSlug: string,
     page: number = 1,
     limit: number = 50,
+    userId?: string,
   ): Promise<{
     activities: any[];
     pagination: {
@@ -281,6 +286,17 @@ export class ActivityLogService {
       hasPrevPage: boolean;
     };
   }> {
+    // A task is not a scope RolesGuard can resolve, so the check lives here.
+    // getTaskAccess throws when the caller cannot see the task, which is what
+    // stops a task id alone from returning its edit history, including the
+    // description text held in the old and new values.
+    //
+    // userId is optional only so that in-process callers can read a history
+    // they have already authorized; every HTTP path passes it.
+    if (userId) {
+      await this.accessControl.getTaskAccess(taskIdOrSlug, userId);
+    }
+
     // Resolve taskId if it's a slug
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
       taskIdOrSlug,

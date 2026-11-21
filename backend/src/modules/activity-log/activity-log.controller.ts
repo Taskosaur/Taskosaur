@@ -10,16 +10,38 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../../common/decorator/roles.decorator';
+import { Scope } from '../../common/decorator/scope.decorator';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Role } from '@prisma/client';
 import { ActivityLogService } from './activity-log.service';
 
+/**
+ * These routes used to authenticate and stop there, so any registered user who
+ * supplied an organization or task id read that tenant's activity: task titles,
+ * the description text held in the old and new values of an edit, comment
+ * content, and the names and emails of the people involved. The same caller was
+ * refused by every other controller holding the same data.
+ *
+ * The organization routes carry the scope guard the rest of the API uses. The
+ * task route cannot: RolesGuard resolves ORGANIZATION, WORKSPACE and PROJECT
+ * scopes and a task is none of those, and leaving a bare @Roles on it would
+ * fall through to a global-role comparison that any MEMBER satisfies. It is
+ * checked in the service instead, against the task itself.
+ *
+ * VIEWER is the floor: reading activity is open to any member of the tenant.
+ */
 @ApiTags('Activity Logs')
 @ApiBearerAuth('JWT-auth')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('activity-logs')
 export class ActivityLogController {
   constructor(private readonly activityLogService: ActivityLogService) {}
 
   @Get('organization/:organizationId/recent')
+  @Scope('ORGANIZATION', 'organizationId')
+  @Roles(Role.VIEWER)
   @ApiOperation({
     summary: 'Get recent activity for organization',
     description: 'Retrieves paginated recent activities for a specific organization',
@@ -95,6 +117,8 @@ export class ActivityLogController {
   }
 
   @Get('organization/:organizationId/stats')
+  @Scope('ORGANIZATION', 'organizationId')
+  @Roles(Role.VIEWER)
   @ApiOperation({
     summary: 'Get activity statistics for organization',
     description: 'Get activity counts by type, user, and date range',
@@ -116,6 +140,7 @@ export class ActivityLogController {
   })
   async getTaskActivities(
     @Param('taskId') taskId: string,
+    @CurrentUser() user: { id: string },
     @Query('limit') limit: string = '50',
     @Query('page') page: string = '1',
   ) {
@@ -125,6 +150,11 @@ export class ActivityLogController {
     const validatedLimit = Math.min(Math.max(1, limitNum), 50);
     const validatedPage = Math.max(1, pageNum);
 
-    return this.activityLogService.getTaskActivities(taskId, validatedPage, validatedLimit);
+    return this.activityLogService.getTaskActivities(
+      taskId,
+      validatedPage,
+      validatedLimit,
+      user.id,
+    );
   }
 }

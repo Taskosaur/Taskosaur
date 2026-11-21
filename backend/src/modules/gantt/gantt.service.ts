@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AccessControlService } from '../../common/access-control.utils';
 
 export interface GanttTask {
   id: string;
@@ -45,7 +46,10 @@ export interface GanttData {
 
 @Injectable()
 export class GanttService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private accessControl: AccessControlService,
+  ) {}
 
   async getProjectGanttData(projectId: string): Promise<GanttData> {
     // Fetch all project data
@@ -162,7 +166,20 @@ export class GanttService {
     };
   }
 
-  async getSprintGanttData(sprintId: string): Promise<GanttData> {
+  async getSprintGanttData(sprintId: string, userId?: string): Promise<GanttData> {
+    // A sprint is not a scope RolesGuard resolves, so it is authorized here
+    // against the project it belongs to.
+    if (userId) {
+      const sprint = await this.prisma.sprint.findUnique({
+        where: { id: sprintId },
+        select: { projectId: true },
+      });
+      if (!sprint) {
+        throw new NotFoundException('Sprint not found');
+      }
+      await this.accessControl.getProjectAccess(sprint.projectId, userId);
+    }
+
     const [sprint, tasks] = await Promise.all([
       this.prisma.sprint.findUnique({
         where: { id: sprintId },

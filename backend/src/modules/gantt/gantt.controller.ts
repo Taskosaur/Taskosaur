@@ -2,15 +2,34 @@ import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth } from '@nestjs/swagger';
 import { GanttService, GanttData } from './gantt.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../../common/decorator/roles.decorator';
+import { Scope } from '../../common/decorator/scope.decorator';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Role } from '@prisma/client';
 
+/**
+ * These routes used to authenticate and stop there, so a project or sprint id
+ * was enough for any registered user to read that project's task titles,
+ * dates, assignee names and dependency graph.
+ *
+ * The project routes carry the scope guard the rest of the API uses. The sprint
+ * route cannot, because a sprint is not a scope RolesGuard resolves and a bare
+ * @Roles on it would fall through to a global-role comparison that any MEMBER
+ * satisfies; it resolves its project in the service and checks that instead.
+ *
+ * VIEWER is the floor: a gantt chart is readable by any member of the project.
+ */
 @ApiTags('Gantt Charts')
 @ApiBearerAuth('JWT-auth')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('gantt')
 export class GanttController {
   constructor(private readonly ganttService: GanttService) {}
 
   @Get('project/:projectId')
+  @Scope('PROJECT', 'projectId')
+  @Roles(Role.VIEWER)
   @ApiOperation({
     summary: 'Get Gantt chart data for a project',
     description: 'Returns tasks, timeline, critical path, and milestones for project visualization',
@@ -140,11 +159,16 @@ export class GanttController {
     },
   })
   @ApiResponse({ status: 404, description: 'Sprint not found' })
-  getSprintGanttData(@Param('sprintId', ParseUUIDPipe) sprintId: string): Promise<GanttData> {
-    return this.ganttService.getSprintGanttData(sprintId);
+  getSprintGanttData(
+    @Param('sprintId', ParseUUIDPipe) sprintId: string,
+    @CurrentUser() user: { id: string },
+  ): Promise<GanttData> {
+    return this.ganttService.getSprintGanttData(sprintId, user.id);
   }
 
   @Get('project/:projectId/resources')
+  @Scope('PROJECT', 'projectId')
+  @Roles(Role.VIEWER)
   @ApiOperation({
     summary: 'Get resource allocation for project',
     description: 'Returns resource allocation and workload distribution for project planning',
