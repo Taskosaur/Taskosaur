@@ -27,6 +27,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { StorageService } from './storage.service';
 import { Public } from '../auth/decorators/public.decorator';
+import { contentTypeFor, isInlineSafe } from './upload-safety';
 
 @ApiTags('Files')
 @ApiBearerAuth('JWT-auth')
@@ -83,10 +84,15 @@ export class FilesController {
     // Stream the file
     const fileStream = createReadStream(filePath);
 
-    // Set appropriate headers
+    // This route already declared a type, but served everything inline, so an
+    // attachment whose extension was not in the map went out as
+    // application/octet-stream with inline disposition and no nosniff. Only
+    // types that cannot carry script are shown in place now.
+    const contentType = contentTypeFor(safeFilename);
     res.set({
-      'Content-Type': this.getMimeType(safeFilename),
-      'Content-Disposition': `inline; filename="${safeFilename}"`,
+      'Content-Type': contentType,
+      'Content-Disposition': `${isInlineSafe(contentType) ? 'inline' : 'attachment'}; filename="${safeFilename}"`,
+      'X-Content-Type-Options': 'nosniff',
     });
 
     fileStream.pipe(res);
@@ -145,25 +151,6 @@ export class FilesController {
       // For local storage, use the existing method
       this.storageService.streamFromLocal(key, res);
     }
-  }
-  private getMimeType(filename: string): string {
-    const ext = filename.split('.').pop()?.toLowerCase();
-    const mimeTypes: Record<string, string> = {
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      png: 'image/png',
-      gif: 'image/gif',
-      webp: 'image/webp',
-      pdf: 'application/pdf',
-      doc: 'application/msword',
-      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      xls: 'application/vnd.ms-excel',
-      xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      txt: 'text/plain',
-      csv: 'text/csv',
-      zip: 'application/zip',
-    };
-    return mimeTypes[ext || ''] || 'application/octet-stream';
   }
 
   @Public()

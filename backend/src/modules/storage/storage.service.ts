@@ -11,6 +11,7 @@ import { S3Service } from './s3.service';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Response } from 'express';
+import { applyDownloadHeaders, storedFileNameFor } from './upload-safety';
 
 @Injectable()
 export class StorageService implements OnModuleInit {
@@ -120,8 +121,11 @@ export class StorageService implements OnModuleInit {
   ): Promise<{ url: string | null; key: string; size: number }> {
     // Sanitize folder and fileName to prevent path injection
     const safeFolder = this.sanitizeFolderPath(folder);
-    const fileName = file.originalname;
-    const safeFileName = this.sanitizePathComponent(fileName);
+    // The stored name is generated, not taken from the upload. The uploader
+    // used to choose it, so two people uploading "avatar.png" collided and
+    // either could overwrite the other's file. Callers that need to show the
+    // original name store it themselves alongside the key.
+    const safeFileName = this.sanitizePathComponent(storedFileNameFor(file.originalname));
 
     const key = `${safeFolder}/${safeFileName}`;
 
@@ -171,6 +175,11 @@ export class StorageService implements OnModuleInit {
     try {
       const stream = await this.s3Service.getFileStream(storageKey);
 
+      // The server decides how these bytes are interpreted. Without this they
+      // went out with no Content-Type and no nosniff, so the browser sniffed
+      // the body and would render an uploaded HTML file on this origin.
+      applyDownloadHeaders(res, storageKey);
+
       // Pipe S3 stream to response
       stream.pipe(res);
 
@@ -204,6 +213,9 @@ export class StorageService implements OnModuleInit {
 
     try {
       const fileStream = fs.createReadStream(localPath);
+
+      // Same as streamFromS3: declare the type rather than let it be sniffed.
+      applyDownloadHeaders(res, localPath);
 
       // Pipe local file stream to response
       fileStream.pipe(res);

@@ -11,6 +11,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { promises as fs, existsSync } from 'fs';
 import * as path from 'path';
 import { StorageService } from '../storage/storage.service';
+import { previewContentTypeFor } from '../storage/upload-safety';
 import { Response } from 'express';
 
 @Injectable()
@@ -337,42 +338,26 @@ export class TaskAttachmentsService implements OnModuleInit {
 
     await this.checkAccess(userId, attachment.taskId);
 
-    // For preview, only allow certain file types
+    // mimeType is whatever the uploader's client claimed at upload time, and a
+    // preview renders it in place on this origin. text/html and image/svg+xml
+    // were both on the previewable list, so attaching a file and asking to
+    // preview it ran script here, with the SPA's token in reach. The server
+    // now decides the preview type: anything that cannot carry script is shown
+    // as itself, text is shown as text, and the rest is not previewable.
+    let contentType = attachment.mimeType;
+
     if (!isDownload) {
-      const previewableMimeTypes = [
-        // Images
-        'image/jpeg',
-        'image/jpg',
-        'image/png',
-        'image/gif',
-        'image/webp',
-        'image/svg+xml',
-
-        // Videos
-        'video/mp4',
-        'video/webm',
-        'video/ogg',
-        'video/quicktime', // .mov
-
-        // Documents / Text
-        'application/pdf',
-        'text/plain',
-        'text/html',
-        'text/markdown',
-        'application/json',
-        'application/xml',
-        'text/css',
-        'text/javascript',
-      ];
-
-      if (!previewableMimeTypes.includes(attachment.mimeType)) {
+      const previewType = previewContentTypeFor(attachment.mimeType);
+      if (!previewType) {
         throw new BadRequestException('File type not previewable');
       }
+      contentType = previewType;
     }
 
     // Set response headers
-    res.setHeader('Content-Type', attachment.mimeType);
+    res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Length', attachment.fileSize);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader(
       'Content-Disposition',
       isDownload
