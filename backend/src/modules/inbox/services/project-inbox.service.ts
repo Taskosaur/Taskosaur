@@ -108,10 +108,13 @@ export class ProjectInboxService {
             smtpPort: true,
             smtpServername: true,
             smtpRequireTls: true,
-            imapPassword: true,
             smtpUsername: true,
-            smtpPassword: true,
             imapUsername: true,
+            // imapPassword and smtpPassword are deliberately absent. They are
+            // AES-256-GCM ciphertext rather than plaintext, but the sample env
+            // ships an example ENCRYPTION_KEY and the code falls back to a
+            // development default when it is unset, so on either of those a
+            // reader could decrypt them. Nothing in the UI needs the value.
           },
         },
         _count: {
@@ -339,9 +342,15 @@ export class ProjectInboxService {
     });
   }
 
-  async getInboxMessage(messageId: string) {
-    const message = await this.prisma.inboxMessage.findUnique({
-      where: { id: messageId },
+  /**
+   * `projectId` is the project from the request path, already authorized by
+   * RolesGuard. Matching the message against it is what stops a member of
+   * their own project reading another project's mail by pairing their
+   * projectId with someone else's messageId.
+   */
+  async getInboxMessage(messageId: string, projectId: string) {
+    const message = await this.prisma.inboxMessage.findFirst({
+      where: { id: messageId, projectInbox: { projectId } },
       include: {
         projectInbox: true,
         attachments: true,
@@ -363,8 +372,8 @@ export class ProjectInboxService {
     return message;
   }
 
-  async convertToTask(messageId: string, userId: string) {
-    const message = await this.getInboxMessage(messageId);
+  async convertToTask(messageId: string, userId: string, projectId: string) {
+    const message = await this.getInboxMessage(messageId, projectId);
 
     if (message.converted) {
       throw new BadRequestException('Message already converted to task');
@@ -453,7 +462,11 @@ export class ProjectInboxService {
     return task;
   }
 
-  updateMessageStatus(messageId: string, status: MessageStatus) {
+  async updateMessageStatus(messageId: string, status: MessageStatus, projectId: string) {
+    // Confirm the message is this project's before writing to it; update()
+    // alone takes the id on trust.
+    await this.getInboxMessage(messageId, projectId);
+
     return this.prisma.inboxMessage.update({
       where: { id: messageId },
       data: { status },
@@ -490,7 +503,9 @@ export class ProjectInboxService {
     });
   }
 
-  updateRule(ruleId: string, data: CreateRuleDto) {
+  async updateRule(ruleId: string, data: CreateRuleDto, projectId: string) {
+    await this.assertRuleBelongsToProject(ruleId, projectId);
+
     return this.prisma.inboxRule.update({
       where: { id: ruleId },
       data: {
@@ -505,10 +520,36 @@ export class ProjectInboxService {
     });
   }
 
-  deleteRule(ruleId: string) {
+  async deleteRule(ruleId: string, projectId: string) {
+    await this.assertRuleBelongsToProject(ruleId, projectId);
+
     return this.prisma.inboxRule.delete({
       where: { id: ruleId },
     });
+  }
+
+  private async assertRuleBelongsToProject(ruleId: string, projectId: string) {
+    const rule = await this.prisma.inboxRule.findFirst({
+      where: { id: ruleId, projectInbox: { projectId } },
+      select: { id: true },
+    });
+    if (!rule) {
+      throw new NotFoundException('Rule not found');
+    }
+  }
+
+  /**
+   * Used before anything is done with an email account id taken from a URL,
+   * since those ids are not otherwise tied to the project being addressed.
+   */
+  async assertEmailAccountBelongsToProject(accountId: string, projectId: string) {
+    const account = await this.prisma.emailAccount.findFirst({
+      where: { id: accountId, projectInbox: { projectId } },
+      select: { id: true },
+    });
+    if (!account) {
+      throw new NotFoundException('Email account not found');
+    }
   }
 
   // Helper methods
