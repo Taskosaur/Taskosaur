@@ -1,11 +1,15 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { Prisma, ScopeType, ViewType } from '@prisma/client';
 import { ReorderDto } from './dto/reorder.dto';
+import { AccessControlService } from 'src/common/access-control.utils';
 
 @Injectable()
 export class TaskRanksService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private accessControl: AccessControlService,
+  ) {}
 
   findAll() {
     return `This action returns all taskRanks`;
@@ -331,14 +335,46 @@ export class TaskRanksService {
     return { afterRank, beforeRank };
   }
 
-  async reorder({
-    taskId,
-    scopeType,
-    scopeId,
-    viewType,
-    afterTaskId,
-    beforeTaskId,
-  }: ReorderDto & { taskId: string }) {
+  async reorder(
+    {
+      taskId,
+      scopeType,
+      scopeId,
+      viewType,
+      afterTaskId,
+      beforeTaskId,
+    }: ReorderDto & { taskId: string },
+    userId: string,
+  ) {
+    // This route used to take any task and any scope from any caller. It wrote
+    // rank rows for another tenant's task, rebalanced another tenant's board,
+    // and could plant a task's rank row in an unrelated scope. Now the caller
+    // must be able to change the task, and the scope must be the task's own
+    // project, workspace or organization.
+    const access = await this.accessControl.getTaskAccess(taskId, userId);
+    if (!access.canChange) {
+      throw new ForbiddenException('You do not have permission to reorder this task');
+    }
+    const task = await this.prisma.task.findUnique({
+      where: { id: access.task!.id },
+      select: {
+        id: true,
+        projectId: true,
+        project: { select: { workspaceId: true, workspace: { select: { organizationId: true } } } },
+      },
+    });
+    if (!task) throw new ForbiddenException('You do not have permission to reorder this task');
+    const ownScopeId =
+      scopeType === ScopeType.PROJECT
+        ? task.projectId
+        : scopeType === ScopeType.WORKSPACE
+          ? task.project.workspaceId
+          : task.project.workspace.organizationId;
+    if (scopeId !== ownScopeId) {
+      throw new BadRequestException('The scope does not contain this task');
+    }
+    taskId = task.id;
+
     // ── Guard: seed rank rows for any tasks in this scope that are missing one ──
     // This makes drag-and-drop safe regardless of whether the dragged task or its
     // neighbors already have a rank entry.  Tasks created before the ranking table

@@ -4287,12 +4287,16 @@ export class TasksService {
       if (beforeTask) beforeId = beforeTask.id;
     }
 
-    return this.taskRanksService.reorder({
-      taskId: task!.id,
-      ...dto,
-      afterTaskId: afterId,
-      beforeTaskId: beforeId,
-    });
+    // TaskRanksService.reorder authorizes the caller and the scope itself.
+    return this.taskRanksService.reorder(
+      {
+        taskId: task!.id,
+        ...dto,
+        afterTaskId: afterId,
+        beforeTaskId: beforeId,
+      },
+      userId,
+    );
   }
 
   async bulkAssignTasks(params: {
