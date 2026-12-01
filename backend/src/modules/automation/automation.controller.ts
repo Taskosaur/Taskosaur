@@ -23,8 +23,16 @@ import {
 } from '@nestjs/swagger';
 import { AutomationService } from './automation.service';
 import { CreateAutomationRuleDto } from './dto/create-automation-rule.dto';
+import { UpdateAutomationRuleDto } from './dto/update-automation-rule.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
 
+/**
+ * Authorization for these routes lives in AutomationService, not in
+ * RolesGuard: most of them address a rule by id, and a rule is not a scope the
+ * guard can resolve. A bare @Roles here would fall through to a global-role
+ * comparison that any MEMBER satisfies.
+ */
 @ApiTags('Automation')
 @ApiBearerAuth('JWT-auth')
 @UseGuards(JwtAuthGuard)
@@ -40,8 +48,8 @@ export class AutomationController {
     description: 'Automation rule created successfully',
   })
   @ApiResponse({ status: 400, description: 'Invalid rule configuration' })
-  create(@Body() createAutomationRuleDto: CreateAutomationRuleDto) {
-    return this.automationService.create(createAutomationRuleDto);
+  create(@Body() createAutomationRuleDto: CreateAutomationRuleDto, @CurrentUser() user: any) {
+    return this.automationService.create(createAutomationRuleDto, user.id as string);
   }
 
   @Get('rules')
@@ -63,11 +71,17 @@ export class AutomationController {
   })
   @ApiResponse({ status: 200, description: 'List of automation rules' })
   findAll(
-    @Query('organizationId') organizationId?: string,
-    @Query('workspaceId') workspaceId?: string,
-    @Query('projectId') projectId?: string,
+    @Query('organizationId') organizationId: string | undefined,
+    @Query('workspaceId') workspaceId: string | undefined,
+    @Query('projectId') projectId: string | undefined,
+    @CurrentUser() user: any,
   ) {
-    return this.automationService.findAll(organizationId, workspaceId, projectId);
+    return this.automationService.findAll(
+      user.id as string,
+      organizationId,
+      workspaceId,
+      projectId,
+    );
   }
 
   @Get('rules/:id')
@@ -78,21 +92,22 @@ export class AutomationController {
     description: 'Automation rule details with execution history',
   })
   @ApiResponse({ status: 404, description: 'Rule not found' })
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.automationService.findOne(id);
+  findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    return this.automationService.findOne(id, user.id as string);
   }
 
   @Patch('rules/:id')
   @ApiOperation({ summary: 'Update automation rule' })
   @ApiParam({ name: 'id', description: 'Rule ID (UUID)' })
-  @ApiBody({ type: CreateAutomationRuleDto })
+  @ApiBody({ type: UpdateAutomationRuleDto })
   @ApiResponse({ status: 200, description: 'Rule updated successfully' })
   @ApiResponse({ status: 404, description: 'Rule not found' })
   update(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() updateData: Partial<CreateAutomationRuleDto>,
+    @Body() updateData: UpdateAutomationRuleDto,
+    @CurrentUser() user: any,
   ) {
-    return this.automationService.update(id, updateData);
+    return this.automationService.update(id, updateData, user.id as string);
   }
 
   @Patch('rules/:id/toggle')
@@ -100,8 +115,8 @@ export class AutomationController {
   @ApiParam({ name: 'id', description: 'Rule ID (UUID)' })
   @ApiResponse({ status: 200, description: 'Rule status toggled successfully' })
   @ApiResponse({ status: 404, description: 'Rule not found' })
-  toggleStatus(@Param('id', ParseUUIDPipe) id: string) {
-    return this.automationService.toggleStatus(id);
+  toggleStatus(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    return this.automationService.toggleStatus(id, user.id as string);
   }
 
   @Delete('rules/:id')
@@ -110,8 +125,8 @@ export class AutomationController {
   @ApiParam({ name: 'id', description: 'Rule ID (UUID)' })
   @ApiResponse({ status: 204, description: 'Rule deleted successfully' })
   @ApiResponse({ status: 404, description: 'Rule not found' })
-  remove(@Param('id', ParseUUIDPipe) id: string) {
-    return this.automationService.remove(id);
+  remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    return this.automationService.remove(id, user.id as string);
   }
 
   @Get('rules/:id/stats')
@@ -134,7 +149,7 @@ export class AutomationController {
       },
     },
   })
-  getExecutionStats(@Param('id', ParseUUIDPipe) id: string) {
-    return this.automationService.getExecutionStats(id);
+  getExecutionStats(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    return this.automationService.getExecutionStats(id, user.id as string);
   }
 }

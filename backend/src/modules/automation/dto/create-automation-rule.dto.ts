@@ -92,13 +92,15 @@ export class CreateAutomationRuleDto {
   projectId?: string;
 
   @ApiProperty({
-    description: 'ID of the user creating this rule',
-    example: '123e4567-e89b-12d3-a456-426614174003',
+    description:
+      'Ignored. The creator is always the authenticated caller; the field is accepted only so existing clients that send it are not rejected.',
     format: 'uuid',
+    required: false,
+    deprecated: true,
   })
   @IsUUID()
-  @IsNotEmpty()
-  createdBy: string;
+  @IsOptional()
+  createdBy?: string;
 
   @ApiProperty({
     description: 'Status of the rule',

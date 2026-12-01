@@ -1,17 +1,72 @@
-import { Injectable, NotFoundException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  Logger,
+  BadRequestException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { InjectQueue } from '../queue/decorators/inject-queue.decorator';
 import { IQueue } from '../queue/interfaces/queue.interface';
 import { CreateAutomationRuleDto } from './dto/create-automation-rule.dto';
+import { UpdateAutomationRuleDto } from './dto/update-automation-rule.dto';
 import {
   AutomationRule,
+  Prisma,
   RuleExecution,
   TriggerType,
   ActionType,
   TaskPriority,
 } from '@prisma/client';
 import { EventsGateway } from '../../gateway/events.gateway';
+import { AccessControlService } from '../../common/access-control.utils';
 
+/** The containers a rule belongs to, always filled in down to the organization. */
+interface RuleScope {
+  organizationId: string;
+  workspaceId: string | null;
+  projectId: string | null;
+}
+
+type ScopeInput = {
+  organizationId?: string | null;
+  workspaceId?: string | null;
+  projectId?: string | null;
+};
+
+const RULE_INCLUDE = {
+  createdByUser: {
+    select: { id: true, firstName: true, lastName: true, email: true },
+  },
+  organization: {
+    select: { id: true, name: true },
+  },
+  workspace: {
+    select: { id: true, name: true },
+  },
+  project: {
+    select: { id: true, name: true, slug: true },
+  },
+} satisfies Prisma.AutomationRuleInclude;
+
+/**
+ * Automation rules are tenant configuration, and this service used to treat
+ * them as if they were not.
+ *
+ * Every route authenticated and stopped there: the methods took an id or an
+ * optional filter and never a caller, so any registered user could list every
+ * organization's rules (with the creators' names and emails), rewrite them,
+ * toggle them and delete them. Create accepted any organization, workspace or
+ * project id, and the creator id, from the body.
+ *
+ * Now every method takes the caller. A rule is read by members of the most
+ * specific container it belongs to (and of its organization), and is written
+ * only by a MANAGER or OWNER there. The scope a rule is created in or moved to
+ * is authorized the same way and normalized, so the stored organization,
+ * workspace and project always agree with one another. A rule with no scope at
+ * all is refused: getActiveRules treats a null projectId as a global rule that
+ * fires on every project's tasks.
+ */
 @Injectable()
 export class AutomationService {
   private readonly logger = new Logger(AutomationService.name);
@@ -19,80 +74,206 @@ export class AutomationService {
   constructor(
     private prisma: PrismaService,
     private eventsGateway: EventsGateway,
+    private accessControl: AccessControlService,
     @InjectQueue('automation') private automationQueue: IQueue,
   ) {}
 
-  create(createAutomationRuleDto: CreateAutomationRuleDto): Promise<AutomationRule> {
-    return this.prisma.automationRule.create({
-      data: createAutomationRuleDto,
-      include: {
-        createdByUser: {
-          select: { id: true, firstName: true, lastName: true, email: true },
-        },
-        organization: {
-          select: { id: true, name: true },
-        },
-        workspace: {
-          select: { id: true, name: true },
-        },
-        project: {
-          select: { id: true, name: true, slug: true },
-        },
-      },
+  /**
+   * Resolve the containers named in the input to a consistent scope. The most
+   * specific id wins and the rest are derived from it; any id that was also
+   * sent must agree with what was derived, otherwise a rule could claim one
+   * organization while acting on another's project.
+   */
+  private async resolveScope(input: ScopeInput): Promise<RuleScope> {
+    const { organizationId, workspaceId, projectId } = input;
+
+    if (projectId) {
+      const project = await this.prisma.project.findUnique({
+        where: { id: projectId },
+        select: { workspaceId: true, workspace: { select: { organizationId: true } } },
+      });
+      if (!project) throw new NotFoundException('Project not found');
+      if (workspaceId && workspaceId !== project.workspaceId) {
+        throw new BadRequestException('Project does not belong to the given workspace');
+      }
+      if (organizationId && organizationId !== project.workspace.organizationId) {
+        throw new BadRequestException('Project does not belong to the given organization');
+      }
+      return {
+        organizationId: project.workspace.organizationId,
+        workspaceId: project.workspaceId,
+        projectId,
+      };
+    }
+
+    if (workspaceId) {
+      const workspace = await this.prisma.workspace.findUnique({
+        where: { id: workspaceId },
+        select: { organizationId: true },
+      });
+      if (!workspace) throw new NotFoundException('Workspace not found');
+      if (organizationId && organizationId !== workspace.organizationId) {
+        throw new BadRequestException('Workspace does not belong to the given organization');
+      }
+      return { organizationId: workspace.organizationId, workspaceId, projectId: null };
+    }
+
+    if (organizationId) {
+      return { organizationId, workspaceId: null, projectId: null };
+    }
+
+    throw new BadRequestException(
+      'An automation rule must belong to an organization, workspace or project',
+    );
+  }
+
+  /** The scope of a stored rule, or null for a legacy rule with none. */
+  private async scopeOfRule(rule: AutomationRule): Promise<RuleScope | null> {
+    if (!rule.organizationId && !rule.workspaceId && !rule.projectId) return null;
+    return this.resolveScope({
+      projectId: rule.projectId,
+      workspaceId: rule.projectId ? null : rule.workspaceId,
+      organizationId: rule.projectId || rule.workspaceId ? null : rule.organizationId,
     });
   }
 
-  findAll(
+  /**
+   * Throws unless the caller may read (forWrite false) or change (forWrite
+   * true) rules in the scope. Reading needs membership of the organization and
+   * access to the most specific container; a PUBLIC project's read-only access
+   * for strangers does not extend to its automation configuration. Writing
+   * needs MANAGER or OWNER on the most specific container.
+   */
+  private async assertScopeAccess(
+    scope: RuleScope | null,
+    userId: string,
+    forWrite: boolean,
+  ): Promise<void> {
+    if (!scope) {
+      // A legacy rule with no scope applies everywhere; only an instance
+      // administrator can see or change it.
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { role: true },
+      });
+      if (user?.role !== 'SUPER_ADMIN') throw new NotFoundException('Automation rule not found');
+      return;
+    }
+
+    await this.accessControl.getOrgAccess(scope.organizationId, userId);
+
+    const access = scope.projectId
+      ? await this.accessControl.getProjectAccess(scope.projectId, userId)
+      : scope.workspaceId
+        ? await this.accessControl.getWorkspaceAccess(scope.workspaceId, userId)
+        : await this.accessControl.getOrgAccess(scope.organizationId, userId);
+
+    if (forWrite && !(access.isElevated && access.canChange)) {
+      throw new ForbiddenException('Managing automation rules requires the Manager role');
+    }
+  }
+
+  private async canRead(rule: AutomationRule, userId: string): Promise<boolean> {
+    try {
+      await this.assertScopeAccess(await this.scopeOfRule(rule), userId, false);
+      return true;
+    } catch (error) {
+      if (error instanceof ForbiddenException || error instanceof NotFoundException) return false;
+      throw error;
+    }
+  }
+
+  /** Load a rule and authorize the caller against it, or 404/403. */
+  private async loadAuthorized(
+    id: string,
+    userId: string,
+    forWrite: boolean,
+  ): Promise<AutomationRule> {
+    const rule = await this.prisma.automationRule.findUnique({ where: { id } });
+    if (!rule) throw new NotFoundException('Automation rule not found');
+    await this.assertScopeAccess(await this.scopeOfRule(rule), userId, forWrite);
+    return rule;
+  }
+
+  async create(dto: CreateAutomationRuleDto, userId: string): Promise<AutomationRule> {
+    const scope = await this.resolveScope(dto);
+    await this.assertScopeAccess(scope, userId, true);
+
+    // Fields are copied one by one rather than spreading the body, and the
+    // creator is the caller: the body's createdBy is ignored.
+    return this.prisma.automationRule.create({
+      data: {
+        name: dto.name,
+        description: dto.description,
+        triggerType: dto.triggerType,
+        triggerConfig: dto.triggerConfig,
+        actionType: dto.actionType,
+        actionConfig: dto.actionConfig,
+        status: dto.status,
+        organizationId: scope.organizationId,
+        workspaceId: scope.workspaceId,
+        projectId: scope.projectId,
+        createdBy: userId,
+      },
+      include: RULE_INCLUDE,
+    });
+  }
+
+  async findAll(
+    userId: string,
     organizationId?: string,
     workspaceId?: string,
     projectId?: string,
   ): Promise<AutomationRule[]> {
-    const where: any = {};
+    const where: Prisma.AutomationRuleWhereInput = {};
 
-    if (projectId) {
-      where.projectId = projectId;
-    } else if (workspaceId) {
-      where.workspaceId = workspaceId;
-    } else if (organizationId) {
-      where.organizationId = organizationId;
+    if (projectId || workspaceId || organizationId) {
+      // A filter names a container: the caller must be able to read it.
+      const scope = await this.resolveScope({ organizationId, workspaceId, projectId });
+      await this.assertScopeAccess(scope, userId, false);
+      if (projectId) where.projectId = projectId;
+      else if (workspaceId) where.workspaceId = workspaceId;
+      else where.organizationId = organizationId;
+    } else {
+      // No filter used to mean every organization's rules. Now it means the
+      // organizations the caller belongs to.
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { role: true },
+      });
+      if (user?.role !== 'SUPER_ADMIN') {
+        const orgs = await this.prisma.organization.findMany({
+          where: {
+            OR: [{ ownerId: userId }, { members: { some: { userId } } }],
+          },
+          select: { id: true },
+        });
+        where.organizationId = { in: orgs.map((o) => o.id) };
+      }
     }
 
-    return this.prisma.automationRule.findMany({
+    const rules = await this.prisma.automationRule.findMany({
       where,
-      include: {
-        createdByUser: {
-          select: { id: true, firstName: true, lastName: true, email: true },
-        },
-        organization: {
-          select: { id: true, name: true },
-        },
-        workspace: {
-          select: { id: true, name: true },
-        },
-        project: {
-          select: { id: true, name: true, slug: true },
-        },
-      },
+      include: RULE_INCLUDE,
       orderBy: { createdAt: 'desc' },
     });
+
+    // Within an organization or workspace, a rule scoped to a narrower
+    // container is shown only to callers who can read that container.
+    const visible: AutomationRule[] = [];
+    for (const rule of rules) {
+      if (await this.canRead(rule, userId)) visible.push(rule);
+    }
+    return visible;
   }
 
-  async findOne(id: string): Promise<AutomationRule> {
+  async findOne(id: string, userId: string): Promise<AutomationRule> {
+    await this.loadAuthorized(id, userId, false);
+
     const rule = await this.prisma.automationRule.findUnique({
       where: { id },
       include: {
-        createdByUser: {
-          select: { id: true, firstName: true, lastName: true, email: true },
-        },
-        organization: {
-          select: { id: true, name: true },
-        },
-        workspace: {
-          select: { id: true, name: true },
-        },
-        project: {
-          select: { id: true, name: true, slug: true },
-        },
+        ...RULE_INCLUDE,
         executions: {
           take: 10,
           orderBy: { createdAt: 'desc' },
@@ -117,12 +298,39 @@ export class AutomationService {
     return rule;
   }
 
-  async update(id: string, updateData: Partial<CreateAutomationRuleDto>): Promise<AutomationRule> {
-    await this.findOne(id); // Ensure it exists
+  async update(
+    id: string,
+    updateData: UpdateAutomationRuleDto,
+    userId: string,
+  ): Promise<AutomationRule> {
+    await this.loadAuthorized(id, userId, true);
+
+    const data: Prisma.AutomationRuleUncheckedUpdateInput = { updatedBy: userId };
+    if (updateData.name !== undefined) data.name = updateData.name;
+    if (updateData.description !== undefined) data.description = updateData.description;
+    if (updateData.triggerType !== undefined) data.triggerType = updateData.triggerType;
+    if (updateData.triggerConfig !== undefined) data.triggerConfig = updateData.triggerConfig;
+    if (updateData.actionType !== undefined) data.actionType = updateData.actionType;
+    if (updateData.actionConfig !== undefined) data.actionConfig = updateData.actionConfig;
+    if (updateData.status !== undefined) data.status = updateData.status;
+
+    // Moving a rule is creating it somewhere else: the destination is
+    // authorized as for create, and replaces the old scope as a whole.
+    if (
+      updateData.organizationId !== undefined ||
+      updateData.workspaceId !== undefined ||
+      updateData.projectId !== undefined
+    ) {
+      const scope = await this.resolveScope(updateData);
+      await this.assertScopeAccess(scope, userId, true);
+      data.organizationId = scope.organizationId;
+      data.workspaceId = scope.workspaceId;
+      data.projectId = scope.projectId;
+    }
 
     return this.prisma.automationRule.update({
       where: { id },
-      data: updateData,
+      data,
       include: {
         createdByUser: {
           select: { id: true, firstName: true, lastName: true, email: true },
@@ -131,21 +339,21 @@ export class AutomationService {
     });
   }
 
-  async remove(id: string): Promise<void> {
-    await this.findOne(id); // Ensure it exists
+  async remove(id: string, userId: string): Promise<void> {
+    await this.loadAuthorized(id, userId, true);
 
     await this.prisma.automationRule.delete({
       where: { id },
     });
   }
 
-  async toggleStatus(id: string): Promise<AutomationRule> {
-    const rule = await this.findOne(id);
+  async toggleStatus(id: string, userId: string): Promise<AutomationRule> {
+    const rule = await this.loadAuthorized(id, userId, true);
     const newStatus = rule.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
 
     return this.prisma.automationRule.update({
       where: { id },
-      data: { status: newStatus },
+      data: { status: newStatus, updatedBy: userId },
     });
   }
 
@@ -518,9 +726,9 @@ export class AutomationService {
     return true;
   }
 
-  async getExecutionStats(ruleId: string): Promise<any> {
+  async getExecutionStats(ruleId: string, userId: string): Promise<any> {
     const [rule, executions] = await Promise.all([
-      this.findOne(ruleId),
+      this.findOne(ruleId, userId),
       this.prisma.ruleExecution.findMany({
         where: { ruleId },
         select: {

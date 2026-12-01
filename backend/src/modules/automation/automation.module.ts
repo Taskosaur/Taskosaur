@@ -5,6 +5,7 @@ import { AutomationProcessor } from './automation.processor';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { GatewayModule } from '../../gateway/gateway.module';
 import { QueueModule } from '../queue/queue.module';
+import { AccessControlService } from '../../common/access-control.utils';
 
 @Module({
   imports: [
@@ -16,7 +17,7 @@ import { QueueModule } from '../queue/queue.module';
     }),
   ],
   controllers: [AutomationController],
-  providers: [AutomationService, AutomationProcessor],
+  providers: [AutomationService, AutomationProcessor, AccessControlService],
   exports: [AutomationService],
 })
 export class AutomationModule {}
