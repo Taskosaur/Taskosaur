@@ -23,7 +23,13 @@ import {
 } from './dto/chat.dto';
 import { SettingsService } from '../settings/settings.service';
 import { enhancePromptWithContext } from './app-guide';
-import { getAutomationPrompt } from './automation-prompts';
+import { getAutomationPrompt, getAutomationPromptByIntent } from './automation-prompts';
+import {
+  buildAutomationDecisionsBody,
+  buildDecisionsUrl,
+  resolveDecisionsRoute,
+  type DecisionsAnswers,
+} from './decisions-router';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Conversation } from '@prisma/client';
 
@@ -200,9 +206,32 @@ export class AiChatService {
     return { url, headers, body };
   }
 
+  // Gemini can split one answer across several parts and may prepend hidden thought
+  // parts (thought: true). Reading only parts[0] returned a bare "ACTION:" fragment.
+  private extractGoogleText(data: any): string {
+    const parts: Array<{ text?: string; thought?: boolean }> =
+      data?.candidates?.[0]?.content?.parts ?? [];
+    return parts
+      .filter((p) => p && p.thought !== true && typeof p.text === 'string')
+      .map((p) => p.text as string)
+      .join('');
+  }
+
+  // Gemini reports truncation as candidates[0].finishReason, not OpenAI's finish_reason.
+  private assertGoogleNotTruncated(responseData: any, maxTokens: number, model: string): void {
+    if (responseData?.candidates?.[0]?.finishReason !== 'MAX_TOKENS') return;
+
+    const thoughts = responseData?.usageMetadata?.thoughtsTokenCount;
+    console.error(
+      `LLM response truncated at maxOutputTokens=${maxTokens} (thoughtsTokenCount=${thoughts ?? 'n/a'}, provider="google", model="${model}")`,
+    );
+    throw new BadRequestException(
+      'AI response was cut off by the token limit. Raise AI_MAX_TOKENS or pick a model with less verbose reasoning.',
+    );
+  }
+
   private parseProviderResponse(provider: string, data: any): string {
-    if (provider === 'google')
-      return (data?.candidates?.[0]?.content?.parts?.[0]?.text || '') as string;
+    if (provider === 'google') return this.extractGoogleText(data);
     if (provider === 'anthropic') return (data?.content?.[0]?.text || '') as string;
     // OpenAI-compat (also Ollama /v1/chat/completions)
     let msg: string = (data?.choices?.[0]?.message?.content || '') as string;
@@ -347,6 +376,8 @@ export class AiChatService {
 
     const responseData = await response.json();
 
+    if (provider === 'google') this.assertGoogleNotTruncated(responseData, maxTokens, model);
+
     // Truncated mid-reasoning: Cohere copies the partial chain-of-thought into `content`,
     // so the "answer" is really cut-off reasoning. Fail loudly instead of returning it.
     if (responseData?.choices?.[0]?.finish_reason === 'length') {
@@ -360,6 +391,96 @@ export class AiChatService {
     }
 
     return this.parseProviderResponse(provider, responseData).trim();
+  }
+
+  /**
+   * Pick the specialized automation prompt for a browser-agent task.
+   *
+   * Uses Gemini Decisions (`gemini-decision-1`) only when the configured AI
+   * provider is Google. Any other provider, low confidence, or API failure
+   * falls back to the keyword matcher in getAutomationPrompt().
+   */
+  private async resolveAutomationPrompt(opts: {
+    task: string;
+    currentUrl: string;
+    provider: string;
+    apiKey: string;
+    requestBase: string;
+    destination: SafeDestination;
+    allowDecisions: boolean;
+  }): Promise<string> {
+    const { task, currentUrl, provider, apiKey, requestBase, destination, allowDecisions } = opts;
+
+    if (provider === 'google' && allowDecisions && apiKey) {
+      try {
+        const routed = await this.routeWithGeminiDecisions({
+          task,
+          currentUrl,
+          apiKey,
+          requestBase,
+          destination,
+        });
+        if (routed) {
+          this.logger.debug(
+            `Decisions routed intent=${routed.intent} confidence=${routed.confidence.toFixed(2)} destructive=${routed.destructive}`,
+          );
+          return getAutomationPromptByIntent(routed.intent, {
+            destructive: routed.destructive,
+          });
+        }
+      } catch (err) {
+        this.logger.warn(
+          `Gemini Decisions routing failed; falling back to keywords: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
+    return getAutomationPrompt(task);
+  }
+
+  private async routeWithGeminiDecisions(opts: {
+    task: string;
+    currentUrl: string;
+    apiKey: string;
+    requestBase: string;
+    destination: SafeDestination;
+  }) {
+    const url = buildDecisionsUrl(opts.requestBase);
+    // Decisions live on the Generative Language host; only call when the
+    // resolved destination already is that Google host (provider === 'google').
+    const body = buildAutomationDecisionsBody(opts.task, opts.currentUrl);
+    const timeoutMs = parseInt(process.env.AI_DECISIONS_TIMEOUT_MS || '', 10) || 10_000;
+
+    const response = await this.fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': opts.apiKey,
+          Host: opts.destination.hostHeader,
+        },
+        body: JSON.stringify(body),
+      },
+      timeoutMs,
+      opts.destination.agent,
+    );
+
+    if (!response.ok) {
+      const apiError = await this.readApiError(response, 'google');
+      throw new Error(apiError);
+    }
+
+    const data = (await response.json()) as { answers?: DecisionsAnswers };
+    const minConfidence = parseFloat(process.env.AI_DECISIONS_CONFIDENCE || '');
+    const destructiveNoul = parseFloat(process.env.AI_DECISIONS_DESTRUCTIVE_NOUL || '');
+
+    return resolveDecisionsRoute(data?.answers, {
+      minConfidence: Number.isFinite(minConfidence) ? minConfidence : undefined,
+      destructiveNoul: Number.isFinite(destructiveNoul) ? destructiveNoul : undefined,
+    });
   }
 
   private generateSystemPrompt(): string {
@@ -552,6 +673,7 @@ ADMIN PANEL RULES (SUPER_ADMIN ONLY):
       const destination = await this.resolveProviderEndpoint(rawApiUrl);
       // Only the provider identity is needed here; callLlm re-resolves and sends.
       const apiUrl = destination.url.replace(/\/$/, '');
+      const requestBase = destination.requestUrl.replace(/\/$/, '');
       const provider = this.detectProvider(apiUrl);
 
       // API key is optional for Ollama (localhost/private network)
@@ -627,7 +749,18 @@ ADMIN PANEL RULES (SUPER_ADMIN ONLY):
         const task = taskMatch[1].trim();
         const url = urlMatch[1].trim();
         const appContext = enhancePromptWithContext(task, url);
-        const automationPrompt = getAutomationPrompt(task);
+        // Decisions routing only on the first browser-agent turn (empty request
+        // history) and only when the configured provider is Google. Later turns
+        // and non-Google providers keep the keyword fallback.
+        const automationPrompt = await this.resolveAutomationPrompt({
+          task,
+          currentUrl: url,
+          provider,
+          apiKey: apiKey || '',
+          requestBase,
+          destination,
+          allowDecisions: requestHistory.length === 0,
+        });
         userMessage = userMessage + `\n\n${appContext}`;
         if (automationPrompt) {
           userMessage = userMessage + `\n\n${automationPrompt}`;
