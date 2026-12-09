@@ -214,16 +214,54 @@ CRITICAL:
 - Do NOT retry switching views if the Gantt view is already showing.
 `;
 
-//  PROMPT SELECTOR — picks the right prompt based on user intent
-export function getAutomationPrompt(userMessage: string): string {
+export type AutomationIntent =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'filter'
+  | 'assign'
+  | 'gantt'
+  | 'other';
+
+const PROMPT_BY_INTENT: Record<Exclude<AutomationIntent, 'other'>, string> = {
+  create: CREATE_TASK_PROMPT,
+  update: UPDATE_TASK_PROMPT,
+  delete: DELETE_TASK_PROMPT,
+  filter: FILTER_TASK_PROMPT,
+  assign: ASSIGN_TASK_PROMPT,
+  gantt: GANTT_VIEW_PROMPT,
+};
+
+export const DESTRUCTIVE_ACTION_PROMPT = `
+DESTRUCTIVE ACTION CAUTION:
+- This request likely deletes or irreversibly changes data.
+- Verify the exact target before any destructive click.
+- If the target is ambiguous, say ASK instead of guessing.
+- For deletes, wait for the confirmation dialog and only confirm the intended item.
+`;
+
+/** Map a resolved intent to the specialized automation prompt (+ error rules). */
+export function getAutomationPromptByIntent(
+  intent: AutomationIntent,
+  options?: { destructive?: boolean },
+): string {
+  if (intent === 'other') return '';
+
+  let prompt = PROMPT_BY_INTENT[intent];
+  if (options?.destructive) {
+    prompt += '\n' + DESTRUCTIVE_ACTION_PROMPT;
+  }
+  prompt += '\n' + ERROR_HANDLING_PROMPT;
+  return prompt;
+}
+
+/** Keyword fallback used when Decisions API is unavailable or confidence is low. */
+export function detectAutomationIntentByKeywords(userMessage: string): AutomationIntent {
   const msg = userMessage.toLowerCase();
 
-  let prompt = '';
+  if (msg.includes('delete') && msg.includes('task')) return 'delete';
 
-  // Detect intent
-  if (msg.includes('delete') && msg.includes('task')) {
-    prompt = DELETE_TASK_PROMPT;
-  } else if (
+  if (
     (msg.includes('update') ||
       msg.includes('change') ||
       msg.includes('set') ||
@@ -232,8 +270,17 @@ export function getAutomationPrompt(userMessage: string): string {
       msg.includes('move')) &&
     msg.includes('task')
   ) {
-    prompt = UPDATE_TASK_PROMPT;
-  } else if (
+    // Prefer assign when the message is clearly about assignees
+    if (
+      msg.includes('assign') &&
+      (msg.includes('to me') || msg.includes('to ') || msg.includes('assignee'))
+    ) {
+      return 'assign';
+    }
+    return 'update';
+  }
+
+  if (
     (msg.includes('filter') ||
       msg.includes('show') ||
       msg.includes('display') ||
@@ -247,32 +294,38 @@ export function getAutomationPrompt(userMessage: string): string {
       msg.includes('todo') ||
       msg.includes('in progress'))
   ) {
-    prompt = FILTER_TASK_PROMPT;
-  } else if (
+    return 'filter';
+  }
+
+  if (
     (msg.includes('create') ||
       msg.includes('add') ||
       msg.includes('make') ||
       msg.includes('new')) &&
     msg.includes('task')
   ) {
-    prompt = CREATE_TASK_PROMPT;
-  } else if (
+    return 'create';
+  }
+
+  if (
     msg.includes('assign') &&
     (msg.includes('task') || msg.includes('to me') || msg.includes('to '))
   ) {
-    prompt = ASSIGN_TASK_PROMPT;
-  } else if (
+    return 'assign';
+  }
+
+  if (
     msg.includes('gantt') ||
     (msg.includes('switch') && msg.includes('gantt')) ||
     (msg.includes('view') && msg.includes('gantt'))
   ) {
-    prompt = GANTT_VIEW_PROMPT;
+    return 'gantt';
   }
 
-  // Always append error handling
-  if (prompt) {
-    prompt += '\n' + ERROR_HANDLING_PROMPT;
-  }
+  return 'other';
+}
 
-  return prompt;
+//  PROMPT SELECTOR — picks the right prompt based on user intent (keyword fallback)
+export function getAutomationPrompt(userMessage: string): string {
+  return getAutomationPromptByIntent(detectAutomationIntentByKeywords(userMessage));
 }
