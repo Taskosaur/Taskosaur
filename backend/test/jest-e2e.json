@@ -32,5 +32,6 @@
     "^src/(.*)$": "<rootDir>/src/$1"
   },
   "testTimeout": 60000,
-  "forceExit": true
+  "forceExit": true,
+  "globalSetup": "<rootDir>/test/global-setup.ts"
 }
