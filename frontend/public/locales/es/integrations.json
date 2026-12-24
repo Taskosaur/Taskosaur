@@ -152,6 +152,8 @@
     "interval_minutes": "Intervalo de sincronización (Minutos)",
     "interval_hint": "Ingrese el tiempo en minutos (mínimo 5 minutos)",
     "interval_error_min": "El intervalo de sincronización debe ser de al menos 5 minutos",
-    "interval_error_max": "El intervalo de sincronización no puede exceder los 1440 minutos (24 horas)"
+    "interval_error_max": "El intervalo de sincronización no puede exceder los 1440 minutos (24 horas)",
+    "site_url_label": "URL del sitio de Jira",
+    "site_url_hint": "La URL completa de su navegador. El ajuste JIRA_ALLOWED_HOSTS del servidor debe permitir ese host."
   }
 }

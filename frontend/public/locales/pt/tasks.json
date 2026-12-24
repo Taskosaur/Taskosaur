@@ -13,7 +13,8 @@
     "priority": "Prioridade",
     "type": "Tipo",
     "assignee": "Responsável",
-    "reporter": "Relator"
+    "reporter": "Relator",
+    "sprint": "Sprint"
   },
   "views": {
     "list": "Lista",

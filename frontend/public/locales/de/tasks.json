@@ -126,7 +126,8 @@
     "errorCreate": "Aufgabe konnte nicht erstellt werden",
     "errorRefresh": "Aufgabe wurde erstellt, aber die Liste konnte nicht aktualisiert werden. Bitte lade die Seite neu.",
     "errorNoOrg": "Keine Organisation ausgewählt. Bitte wähle zuerst eine Organisation aus.",
-    "errorNoStatus": "Kein Aufgabenstatus verfügbar. Bitte kontaktiere deinen Administrator."
+    "errorNoStatus": "Kein Aufgabenstatus verfügbar. Bitte kontaktiere deinen Administrator.",
+    "selectProjectFirst": "Zuerst ein Projekt auswählen"
   },
   "detail": {
     "createdBy": "Erstellt von {{name}}",

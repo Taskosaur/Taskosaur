@@ -50,5 +50,6 @@
   "remove_confirm_message": "Sind Sie sicher, dass Sie dieses Mitglied aus dem Projekt entfernen möchten?",
   "confirm_leave": "Verlassen",
   "confirm_remove": "Entfernen",
-  "cancel": "Abbrechen"
+  "cancel": "Abbrechen",
+  "cannot_remove_managers": "Andere Manager können nicht entfernt werden"
 }

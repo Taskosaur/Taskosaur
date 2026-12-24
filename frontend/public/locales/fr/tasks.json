@@ -13,7 +13,8 @@
     "priority": "Priorité",
     "type": "Type",
     "assignee": "Assigné à",
-    "reporter": "Rapporteur"
+    "reporter": "Rapporteur",
+    "sprint": "Sprint"
   },
   "views": {
     "list": "Liste",
