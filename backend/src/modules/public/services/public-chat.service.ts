@@ -105,11 +105,13 @@ export class ProjectChartsService {
       where: { slug: projectSlug },
       select: {
         id: true,
-        visibility: true, // Assuming you have a visibility field
+        visibility: true,
       },
     });
 
-    if (!project) {
+    // These routes need no login. A project that is not public answers exactly as
+    // one that does not exist, so a slug cannot be confirmed by guessing.
+    if (project?.visibility !== 'PUBLIC') {
       throw new NotFoundException('Project not found');
     }
 
@@ -128,7 +130,7 @@ export class ProjectChartsService {
    * 1) Task Status Flow - Public projects only
    */
   async projectTaskStatusFlow(projectSlug: string): Promise<TaskStatusFlow[]> {
-    // const _project = await this.getProjectWithVisibilityCheck(projectSlug);
+    await this.getProjectWithVisibilityCheck(projectSlug);
 
     const projectWithWorkflow = await this.prisma.project.findUnique({
       where: { slug: projectSlug },
