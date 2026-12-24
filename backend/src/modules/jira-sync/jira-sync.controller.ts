@@ -15,6 +15,7 @@ import { ApiBearerAuth, ApiOperation, ApiParam, ApiResponse, ApiTags } from '@ne
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from 'src/common/decorator/roles.decorator';
+import { Scope } from 'src/common/decorator/scope.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Role } from '@prisma/client';
 import { JiraSyncService } from './jira-sync.service';
@@ -74,6 +75,7 @@ export class JiraSyncController {
   @ApiResponse({ status: 400, description: 'Invalid Jira credentials' })
   @ApiResponse({ status: 404, description: 'Project not found' })
   @ApiResponse({ status: 409, description: 'Project already connected to Jira' })
+  @Scope('PROJECT', 'projectId')
   @Roles(Role.MANAGER, Role.OWNER)
   connect(@Body() dto: ConnectJiraDto, @CurrentUser() user: User) {
     return this.jiraSyncService.connect(dto, user.id);
@@ -83,6 +85,7 @@ export class JiraSyncController {
   @ApiOperation({ summary: 'Disconnect Jira sync from a project' })
   @ApiParam({ name: 'projectId', description: 'Project UUID' })
   @ApiResponse({ status: 200, description: 'Disconnected successfully' })
+  @Scope('PROJECT', 'projectId')
   @Roles(Role.MANAGER, Role.OWNER)
   @HttpCode(HttpStatus.OK)
   disconnect(@Param('projectId', ParseUUIDPipe) projectId: string) {
@@ -98,6 +101,7 @@ export class JiraSyncController {
   @ApiParam({ name: 'projectId', description: 'Project UUID' })
   @ApiResponse({ status: 200, description: 'Sync configuration and status' })
   @ApiResponse({ status: 404, description: 'No Jira sync configured' })
+  @Scope('PROJECT', 'projectId')
   @Roles(Role.MEMBER, Role.MANAGER, Role.OWNER)
   getStatus(@Param('projectId', ParseUUIDPipe) projectId: string) {
     return this.jiraSyncService.getStatus(projectId);
@@ -107,6 +111,7 @@ export class JiraSyncController {
   @ApiOperation({ summary: 'Update Jira sync configuration' })
   @ApiParam({ name: 'projectId', description: 'Project UUID' })
   @ApiResponse({ status: 200, description: 'Configuration updated' })
+  @Scope('PROJECT', 'projectId')
   @Roles(Role.MANAGER, Role.OWNER)
   updateConfig(
     @Param('projectId', ParseUUIDPipe) projectId: string,
@@ -123,6 +128,7 @@ export class JiraSyncController {
   @Get(':projectId/statuses')
   @ApiOperation({ summary: 'List Jira statuses using stored credentials' })
   @ApiParam({ name: 'projectId', description: 'Project UUID' })
+  @Scope('PROJECT', 'projectId')
   @Roles(Role.MEMBER, Role.MANAGER, Role.OWNER)
   listStatuses(@Param('projectId', ParseUUIDPipe) projectId: string) {
     return this.jiraSyncService.listProjectStatuses(projectId);
@@ -139,6 +145,7 @@ export class JiraSyncController {
   })
   @ApiParam({ name: 'projectId', description: 'Project UUID' })
   @ApiResponse({ status: 200, description: 'Sync completed' })
+  @Scope('PROJECT', 'projectId')
   @Roles(Role.MEMBER, Role.MANAGER, Role.OWNER)
   @HttpCode(HttpStatus.OK)
   triggerSync(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: User) {

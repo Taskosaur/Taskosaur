@@ -15,6 +15,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from 'src/common/decorator/roles.decorator';
+import { Scope } from 'src/common/decorator/scope.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Role } from '@prisma/client';
 import { JiraSyncService } from './jira-sync.service';
@@ -25,6 +26,7 @@ import { ImportJiraProjectsDto } from './dto/import-jira-projects.dto';
 @ApiTags('Jira Sync')
 @ApiBearerAuth('JWT-auth')
 @UseGuards(JwtAuthGuard, RolesGuard)
+@Scope('WORKSPACE', 'workspaceId')
 @Controller('workspaces/:workspaceId/jira-sync')
 export class JiraWorkspaceController {
   constructor(private readonly jiraSyncService: JiraSyncService) {}

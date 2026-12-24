@@ -15,6 +15,7 @@ import {
   ProjectVisibility,
   Prisma,
 } from '@prisma/client';
+import { assertAssignableMemberRole } from 'src/common/member-role.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateProjectMemberDto, InviteProjectMemberDto } from './dto/create-project-member.dto';
 import { UpdateProjectMemberDto } from './dto/update-project-member.dto';
@@ -37,6 +38,7 @@ export class ProjectMembersService {
     requestUserId: string,
   ): Promise<ProjectMember> {
     const { userId, projectId, role = ProjectRole.MEMBER } = createProjectMemberDto;
+    assertAssignableMemberRole(role);
 
     this.validateUuid(projectId, 'Project ID');
     this.validateUuid(userId, 'User ID');
@@ -749,6 +751,8 @@ export class ProjectMembersService {
     updateProjectMemberDto: UpdateProjectMemberDto,
     requestUserId: string,
   ): Promise<ProjectMember> {
+    assertAssignableMemberRole(updateProjectMemberDto.role);
+
     // Get current member info
     const member = await this.prisma.projectMember.findUnique({
       where: { id },
@@ -846,15 +850,10 @@ export class ProjectMembersService {
       }
     }
 
-    // Validate role
-    if (updateProjectMemberDto.role && !Object.values(Role).includes(updateProjectMemberDto.role)) {
-      throw new BadRequestException(`Invalid role: ${updateProjectMemberDto.role}`);
-    }
-
     try {
       const updatedMember = await this.prisma.projectMember.update({
         where: { id },
-        data: updateProjectMemberDto,
+        data: { role: updateProjectMemberDto.role },
         include: {
           user: {
             select: {

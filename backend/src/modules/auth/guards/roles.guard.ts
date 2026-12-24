@@ -28,7 +28,7 @@ export class RolesGuard implements CanActivate {
     ]);
     if (isPublic) return true;
 
-    const req = ctx.switchToHttp().getRequest();
+    const req = ctx.switchToHttp().getRequest<GuardedRequest>();
     const user = req.user;
     if (!user?.id) throw new ForbiddenException('Unauthenticated');
 
@@ -40,6 +40,18 @@ export class RolesGuard implements CanActivate {
       ctx.getClass(),
     ]);
     if (!requiredRoles || requiredRoles.length === 0) return true;
+
+    // SUPER_ADMIN is a property of the user, checked above. No membership can
+    // stand in for it, so it is dropped before any scope is looked at. Without
+    // this, a route that needs only SUPER_ADMIN could be satisfied by naming a
+    // workspace of the caller's own in the query string.
+    const scopedRoles = requiredRoles.filter((r) => r !== 'SUPER_ADMIN');
+    if (scopedRoles.length === 0) {
+      throw new ForbiddenException('Insufficient privileges for this global action');
+    }
+
+    rejectAmbiguousScopeIds(req);
+
     const scopeMeta = this.reflector.getAllAndOverride<{
       type: ScopeType;
       idParam: string;
@@ -60,12 +72,11 @@ export class RolesGuard implements CanActivate {
       ...(req.query ?? {}),
       ...(req.params ?? {}),
     };
-    const { type, idParam } =
-      scopeMeta ?? inferScopeFromParams(scopeSource as Record<string, string>);
+    const { type, idParam } = scopeMeta ?? inferScope(req);
 
     if (!type) {
       // If no scope is defined, check if the user meets any of the required global roles
-      const ok = requiredRoles.some((r) => ROLE_RANK[user.role as string] >= ROLE_RANK[r]);
+      const ok = scopedRoles.some((r) => ROLE_RANK[user.role as string] >= ROLE_RANK[r]);
       if (ok) return true;
 
       throw new ForbiddenException('Insufficient privileges for this global action');
@@ -73,6 +84,7 @@ export class RolesGuard implements CanActivate {
 
     const scopeId = scopeSource[idParam];
     if (!scopeId) throw new ForbiddenException('Scope id missing');
+    if (typeof scopeId !== 'string') throw new ForbiddenException('Invalid scope id');
 
     let resolvedScopeId = scopeId;
     let projectVisibility: string | undefined;
@@ -102,13 +114,13 @@ export class RolesGuard implements CanActivate {
     if (projectVisibility === 'PUBLIC') {
       const method = String(req.method ?? 'GET').toUpperCase();
       const isReadOnly = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
-      const viewerSatisfies = requiredRoles.some((r) => ROLE_RANK['VIEWER'] >= ROLE_RANK[r]);
+      const viewerSatisfies = scopedRoles.some((r) => ROLE_RANK['VIEWER'] >= ROLE_RANK[r]);
       if (isReadOnly && viewerSatisfies) return true;
     }
 
-    const memberRole = await this.getMemberRole(type, user.id as string, resolvedScopeId as string);
+    const memberRole = await this.getMemberRole(type, user.id, resolvedScopeId);
     if (!memberRole) throw new ForbiddenException('Not a member of this scope');
-    const ok = requiredRoles.some((r) => ROLE_RANK[memberRole] >= ROLE_RANK[r]);
+    const ok = scopedRoles.some((r) => ROLE_RANK[memberRole] >= ROLE_RANK[r]);
     if (!ok) throw new ForbiddenException('Insufficient role');
 
     return true;
@@ -159,13 +171,49 @@ export class RolesGuard implements CanActivate {
     }
   }
 }
-function inferScopeFromParams(params: Record<string, string>): {
-  type: ScopeType | undefined;
-  idParam: string;
-} {
-  if (params.organizationId) return { type: 'ORGANIZATION' as const, idParam: 'organizationId' };
-  if (params.workspaceId) return { type: 'WORKSPACE' as const, idParam: 'workspaceId' };
-  if (params.projectId) return { type: 'PROJECT' as const, idParam: 'projectId' };
-  if (params.slug) return { type: 'PROJECT' as const, idParam: 'slug' };
+
+type ScopeCarrier = {
+  params?: Record<string, unknown>;
+  query?: Record<string, unknown>;
+  body?: Record<string, unknown>;
+};
+
+type GuardedRequest = ScopeCarrier & {
+  method?: string;
+  user?: { id?: string; role?: string };
+};
+
+const SCOPE_IDS = ['organizationId', 'workspaceId', 'projectId'] as const;
+
+/**
+ * The guard reads one copy of a scope id and the handler reads another. If the
+ * two may differ, the caller picks which scope is checked and which is acted
+ * on, so a request that names the same scope twice has to agree with itself.
+ */
+function rejectAmbiguousScopeIds(req: ScopeCarrier): void {
+  for (const key of SCOPE_IDS) {
+    const values = [req.params?.[key], req.query?.[key], req.body?.[key]].filter(
+      (v) => v !== undefined && v !== null && v !== '',
+    );
+    if (values.some((v) => typeof v !== 'string') || new Set(values).size > 1) {
+      throw new ForbiddenException('Conflicting scope ids');
+    }
+  }
+}
+
+/**
+ * Work out the scope for a route that does not declare one. The path is
+ * exhausted before the query, and the query before the body: the path names the
+ * resource being acted on, and an id elsewhere in the request must never be
+ * preferred over it just because it is of a broader kind.
+ */
+function inferScope(req: ScopeCarrier): { type: ScopeType | undefined; idParam: string } {
+  for (const source of [req.params, req.query, req.body]) {
+    if (!source) continue;
+    if (source.organizationId) return { type: 'ORGANIZATION', idParam: 'organizationId' };
+    if (source.workspaceId) return { type: 'WORKSPACE', idParam: 'workspaceId' };
+    if (source.projectId) return { type: 'PROJECT', idParam: 'projectId' };
+    if (source.slug) return { type: 'PROJECT', idParam: 'slug' };
+  }
   return { type: undefined, idParam: '' };
 }

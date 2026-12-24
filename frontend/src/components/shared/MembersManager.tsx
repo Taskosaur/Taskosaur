@@ -96,7 +96,7 @@ const MembersManagerComponent = memo(function MembersManager({
   const [error, setError] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
-  const [selectedRole, setSelectedRole] = useState(type === "workspace" ? "MEMBER" : "DEVELOPER");
+  const [selectedRole, setSelectedRole] = useState("MEMBER");
   const [inviteEmail, setInviteEmail] = useState("");
   const [isFetchingMembers, setIsFetchingMembers] = useState(false);
   const [inviteLoading, setInviteLoading] = useState(false);
@@ -119,16 +119,14 @@ const MembersManagerComponent = memo(function MembersManager({
   const { getCurrentUser } = useAuth();
 
   const workspaceRoles: MemberRole[] = [
-    { value: "SUPER_ADMIN", label: "Super Admin", variant: "secondary" },
     { value: "MANAGER", label: "Manager", variant: "default" },
     { value: "MEMBER", label: "Member", variant: "default" },
     { value: "VIEWER", label: "Viewer", variant: "secondary" },
   ];
 
   const projectRoles: MemberRole[] = [
-    { value: "SUPER_ADMIN", label: "Super Admin", variant: "secondary" },
-    { value: "DEVELOPER", label: "Developer", variant: "default" },
     { value: "MANAGER", label: "Manager", variant: "default" },
+    { value: "MEMBER", label: "Member", variant: "default" },
     { value: "VIEWER", label: "Viewer", variant: "secondary" },
   ];
 
@@ -156,7 +154,7 @@ const MembersManagerComponent = memo(function MembersManager({
       if (!currentUserRole) return false;
       if (type !== "project") return true; 
 
-      // Role hierarchy: SUPER_ADMIN/OWNER > MANAGER > DEVELOPER/MEMBER/VIEWER
+      // Role hierarchy: SUPER_ADMIN/OWNER > MANAGER > MEMBER/VIEWER
       const isOwner = (role: string) => role === "SUPER_ADMIN" || role === "OWNER";
       const isManager = (role: string) => role === "MANAGER";
 
@@ -368,7 +366,7 @@ const MembersManagerComponent = memo(function MembersManager({
       reset(fetchKey);
       await fetchMembers();
       setShowAddModal(false);
-      setSelectedRole(type === "workspace" ? "MEMBER" : "DEVELOPER");
+      setSelectedRole("MEMBER");
       setError(null);
     } catch (error: any) {
       setError(error?.message || `Failed to add ${type} member`);
@@ -398,7 +396,7 @@ const MembersManagerComponent = memo(function MembersManager({
 
       setInviteMessage("Invitation sent successfully!");
       setInviteEmail("");
-      setSelectedRole(type === "workspace" ? "MEMBER" : "DEVELOPER");
+      setSelectedRole("MEMBER");
 
       setTimeout(() => {
         setShowInviteModal(false);
@@ -581,7 +579,7 @@ const MembersManagerComponent = memo(function MembersManager({
                       setShowInviteModal(false);
                       setInviteEmail("");
                       setInviteMessage(null);
-                      setSelectedRole(type === "workspace" ? "MEMBER" : "DEVELOPER");
+                      setSelectedRole("MEMBER");
                     }}
                     disabled={inviteLoading}
                   >

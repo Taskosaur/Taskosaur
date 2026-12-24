@@ -20,5 +20,5 @@ export class UpdateOrganizationMemberDto extends PartialType(CreateOrganizationM
   })
   @IsBoolean()
   @IsOptional()
-  isDefault: boolean = false; // default value
+  isDefault?: boolean;
 }

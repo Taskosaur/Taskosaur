@@ -7,6 +7,10 @@ import {
 } from '@nestjs/common';
 import { WorkspaceMember, Role as WorkspaceRole, Role } from '@prisma/client';
 import { hasRequiredRole } from '../../constants/roles';
+import {
+  assertAssignableMemberRole,
+  assertMembershipIdentityUnchanged,
+} from 'src/common/member-role.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   CreateWorkspaceMemberDto,
@@ -103,6 +107,7 @@ export class WorkspaceMembersService {
     actorId?: string,
   ): Promise<WorkspaceMember> {
     const { userId, workspaceId, role = WorkspaceRole.MEMBER } = createWorkspaceMemberDto;
+    assertAssignableMemberRole(role);
 
     if (actorId) {
       await this.checkActorPermissions(actorId, workspaceId, Role.MANAGER);
@@ -501,6 +506,9 @@ export class WorkspaceMembersService {
       throw new NotFoundException('Workspace member not found');
     }
 
+    assertAssignableMemberRole(updateWorkspaceMemberDto.role);
+    assertMembershipIdentityUnchanged(member, updateWorkspaceMemberDto, ['userId', 'workspaceId']);
+
     // Check if requester has permission to update
     await this.checkActorPermissions(actorId, member.workspaceId, Role.MANAGER);
 
@@ -515,7 +523,7 @@ export class WorkspaceMembersService {
       const updated = await tx.workspaceMember.update({
         where: { id },
         data: {
-          ...updateWorkspaceMemberDto,
+          role: updateWorkspaceMemberDto.role,
           updatedBy: actorId,
         },
         include: {

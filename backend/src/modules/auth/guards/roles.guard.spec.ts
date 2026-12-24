@@ -172,3 +172,39 @@ describe('RolesGuard PUBLIC project bypass', () => {
     await expect(guard.canActivate(ctx)).rejects.toBeInstanceOf(ForbiddenException);
   });
 });
+
+describe('RolesGuard and platform administrators', () => {
+  const guardFor = (meta: Meta, role: string) => {
+    const findUnique = jest.fn(() => Promise.resolve({ role }));
+    const model = { findUnique };
+    const prisma = {
+      organizationMember: model,
+      workspaceMember: model,
+      projectMember: model,
+      organization: { findUnique: jest.fn(() => Promise.resolve(null)) },
+    } as any;
+    return new RolesGuard(makeReflector({ [IS_PUBLIC_KEY]: false, ...meta }), prisma);
+  };
+
+  it('never satisfies a SUPER_ADMIN route from a membership row', async () => {
+    const guard = guardFor({ [ROLES_KEY]: ['SUPER_ADMIN'] }, 'SUPER_ADMIN');
+    const req = { params: {}, query: { organizationId: ORG }, body: {} };
+    await expect(
+      guard.canActivate(makeContext({ ...req, user: { id: UUID_A, role: 'MEMBER' } })),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      guard.canActivate(makeContext({ ...req, user: { id: UUID_A, role: 'SUPER_ADMIN' } })),
+    ).resolves.toBe(true);
+  });
+
+  it('refuses a request that names two different scopes', async () => {
+    const guard = guardFor({ [ROLES_KEY]: ['MANAGER'] }, 'MANAGER');
+    const ctx = makeContext({
+      user: { id: UUID_A, role: 'MEMBER' },
+      params: { workspaceId: WS_VICTIM },
+      query: { workspaceId: WS_ATTACKER },
+      body: {},
+    });
+    await expect(guard.canActivate(ctx)).rejects.toThrow('Conflicting scope ids');
+  });
+});

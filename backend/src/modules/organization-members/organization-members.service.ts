@@ -6,6 +6,10 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { OrganizationMember, Role as OrganizationRole } from '@prisma/client';
+import {
+  assertAssignableMemberRole,
+  assertMembershipIdentityUnchanged,
+} from 'src/common/member-role.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   CreateOrganizationMemberDto,
@@ -27,6 +31,7 @@ export class OrganizationMembersService {
     requestUserId?: string,
   ): Promise<OrganizationMember> {
     const { userId, organizationId, role = OrganizationRole.MEMBER } = createOrganizationMemberDto;
+    assertAssignableMemberRole(role);
 
     // Verify organization exists
     const organization = await this.prisma.organization.findUnique({
@@ -276,33 +281,36 @@ export class OrganizationMembersService {
       VIEWER: number;
     };
   }> {
-    if (slug && requestUserId) {
-      const requestUser = await this.prisma.user.findUnique({
-        where: { id: requestUserId },
-        select: { role: true },
+    // An absent filter must never mean "every organization": Prisma drops an
+    // undefined condition from the query instead of matching nothing.
+    if (typeof slug !== 'string' || !slug.trim()) {
+      throw new BadRequestException('Organization slug is required');
+    }
+    if (!requestUserId) {
+      throw new ForbiddenException('Unauthenticated');
+    }
+
+    const organization = await this.prisma.organization.findUnique({
+      where: { slug },
+      select: { id: true },
+    });
+    if (!organization) {
+      throw new NotFoundException('Organization not found');
+    }
+
+    const requestUser = await this.prisma.user.findUnique({
+      where: { id: requestUserId },
+      select: { role: true },
+    });
+    if (requestUser?.role !== OrganizationRole.SUPER_ADMIN) {
+      const requesterMember = await this.prisma.organizationMember.findUnique({
+        where: {
+          userId_organizationId: { userId: requestUserId, organizationId: organization.id },
+        },
+        select: { id: true },
       });
-      const isSuperAdmin = requestUser?.role === OrganizationRole.SUPER_ADMIN;
-
-      if (!isSuperAdmin) {
-        const org = await this.prisma.organization.findUnique({
-          where: { slug },
-          select: { id: true },
-        });
-
-        if (org) {
-          const requesterMember = await this.prisma.organizationMember.findUnique({
-            where: {
-              userId_organizationId: {
-                userId: requestUserId,
-                organizationId: org.id,
-              },
-            },
-          });
-
-          if (!requesterMember) {
-            throw new ForbiddenException('You are not a member of this organization');
-          }
-        }
+      if (!requesterMember) {
+        throw new ForbiddenException('You are not a member of this organization');
       }
     }
 
@@ -322,13 +330,13 @@ export class OrganizationMembersService {
 
     // Combine base where clause with search
     const whereClause: any = {
-      organization: { slug },
+      organizationId: organization.id,
       ...searchCondition,
     };
 
     // Get role counts - Use a simpler where clause without nested relations
     const baseWhereClause = {
-      organization: { slug },
+      organizationId: organization.id,
     };
 
     // Get role counts using groupBy with simple where clause
@@ -551,6 +559,8 @@ export class OrganizationMembersService {
     updateOrganizationMemberDto: UpdateOrganizationMemberDto,
     requestUserId: string,
   ): Promise<OrganizationMember> {
+    assertAssignableMemberRole(updateOrganizationMemberDto.role);
+
     // Get current member info
     const member = await this.prisma.organizationMember.findUnique({
       where: { id },
@@ -567,6 +577,11 @@ export class OrganizationMembersService {
     if (!member) {
       throw new NotFoundException('Organization member not found');
     }
+
+    assertMembershipIdentityUnchanged(member, updateOrganizationMemberDto, [
+      'userId',
+      'organizationId',
+    ]);
 
     // Check if requester has permission to update
     const requestUser = await this.prisma.user.findUnique({
@@ -618,7 +633,11 @@ export class OrganizationMembersService {
 
     const updatedMember = await this.prisma.organizationMember.update({
       where: { id },
-      data: updateOrganizationMemberDto,
+      data: {
+        role: updateOrganizationMemberDto.role,
+        isDefault: updateOrganizationMemberDto.isDefault,
+        updatedBy: requestUserId,
+      },
       include: {
         user: {
           select: {
