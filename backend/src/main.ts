@@ -10,6 +10,7 @@ import {
   findPublicDir,
 } from './middleware/static-routing.middleware';
 import { RequestContextInterceptor } from './common/request-context.interceptor';
+import { assertProductionSecrets } from './common/required-secrets';
 import { securityHeaders } from './common/security-headers';
 import { parseTrustProxy } from './common/trust-proxy';
 import * as cookieParser from 'cookie-parser';
@@ -33,6 +34,11 @@ process.on('unhandledRejection', (reason: unknown) => {
 });
 
 async function bootstrap() {
+  // Importing AppModule has loaded .env by now. This is not ConfigModule's
+  // validate option, which makes ConfigService ignore later changes to the
+  // environment.
+  assertProductionSecrets(process.env);
+
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   const configService = app.get(ConfigService);
@@ -131,4 +137,8 @@ async function bootstrap() {
     `Swagger documentation available at: http://${host}:${port}/${swaggerConfig.path as string}`,
   );
 }
-void bootstrap();
+bootstrap().catch((error: unknown) => {
+  // Left to the unhandledRejection handler above, a failed start would exit 0.
+  console.error(error);
+  process.exit(1);
+});

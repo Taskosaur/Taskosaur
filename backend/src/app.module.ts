@@ -48,7 +48,6 @@ import { TaskRanksModule } from './modules/task-ranks/task-ranks.module';
 
 import { PublicModule } from './modules/public/public.module';
 import { HealthModule } from './modules/health/health.module';
-import { assertProductionSecrets } from './common/required-secrets';
 import { AdminModule } from './modules/admin/admin.module';
 import { TrelloSyncModule } from './modules/trello-sync/trello-sync.module';
 import { JiraSyncModule } from './modules/jira-sync/jira-sync.module';
@@ -60,7 +59,6 @@ import { JiraSyncModule } from './modules/jira-sync/jira-sync.module';
       load: [appConfig],
       cache: true,
       envFilePath: ['../.env', '.env'],
-      validate: assertProductionSecrets,
     }),
     RouterModule.register([
       {
