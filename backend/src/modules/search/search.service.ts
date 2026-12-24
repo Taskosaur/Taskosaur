@@ -7,7 +7,8 @@ import {
   SortBy,
   SortOrder,
 } from './dto/search.dto';
-import { Role } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
+import { AccessControlService } from '../../common/access-control.utils';
 import { hasRequiredRole } from '../../constants/roles';
 
 interface SearchResult {
@@ -38,11 +39,16 @@ interface AccessibleScopes {
   organizationIds: string[];
   workspaceIds: string[];
   projectIds: string[];
+  /** Projects this user may read, for when a search names a wider scope. */
+  readableProject: Prisma.ProjectWhereInput;
 }
 
 @Injectable()
 export class SearchService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private accessControl: AccessControlService,
+  ) {}
 
   private async getUserAccessibleScopeIds(userId: string): Promise<AccessibleScopes> {
     const userMemberships = await this.prisma.user.findUnique({
@@ -58,6 +64,19 @@ export class SearchService {
       organizationIds: userMemberships?.organizationMembers.map((om) => om.organizationId) || [],
       workspaceIds: userMemberships?.workspaceMembers.map((wm) => wm.workspaceId) || [],
       projectIds: userMemberships?.projectMembers.map((pm) => pm.projectId) || [],
+      readableProject: {
+        OR: [
+          ...(this.accessControl.getProjectVisibilityFilter(userId) as Prisma.ProjectWhereInput[]),
+          { workspace: { organization: { ownerId: userId } } },
+          {
+            workspace: {
+              organization: {
+                members: { some: { userId, role: { in: [Role.MANAGER, Role.OWNER] } } },
+              },
+            },
+          },
+        ],
+      },
     };
   }
 
@@ -754,6 +773,15 @@ export class SearchService {
       applyProjectFilter(searchDto.projectId);
     } else if (!searchDto.organizationId && !searchDto.workspaceId) {
       applyProjectFilter({ in: accessibleScopes.projectIds });
+    } else {
+      // Belonging to the organization or workspace does not open the private
+      // projects inside it, so a search across one is still limited to the
+      // projects this user could open.
+      const readable = accessibleScopes.readableProject;
+      if (modelName === 'Project') where.AND = [readable];
+      else if (modelName === 'TaskComment' || modelName === 'TaskAttachment')
+        where.AND = [{ task: { project: readable } }];
+      else where.AND = [{ project: readable }];
     }
   }
 
@@ -825,12 +853,20 @@ export class SearchService {
     }
   }
 
-  async getSuggestions(query: string, limit: number = 10): Promise<string[]> {
+  async getSuggestions(query: string, userId: string, limit: number = 10): Promise<string[]> {
     if (typeof query !== 'string' || query.length < 2) return [];
+
+    // A title is content. Suggestions draw on the same projects a search would.
+    const accessibleScopes = await this.getUserAccessibleScopeIds(userId);
+    const taskScope: Prisma.TaskWhereInput = {};
+    const projectScope: Prisma.ProjectWhereInput = {};
+    this.addScopeFilters(taskScope, {}, accessibleScopes, 'Task');
+    this.addScopeFilters(projectScope, {}, accessibleScopes, 'Project');
 
     // Get suggestions from task titles
     const taskTitles = await this.prisma.task.findMany({
       where: {
+        ...taskScope,
         title: { contains: query, mode: 'insensitive' },
       },
       select: { title: true },
@@ -840,6 +876,7 @@ export class SearchService {
     // Get suggestions from project names
     const projectNames = await this.prisma.project.findMany({
       where: {
+        ...projectScope,
         name: { contains: query, mode: 'insensitive' },
       },
       select: { name: true },
