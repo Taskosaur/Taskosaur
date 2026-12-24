@@ -195,3 +195,12 @@ export const findPublicDir = (): string => {
 - ${join(__dirname, '..', 'public')}
 - ${join(__dirname, '..', '..', 'public')}`);
 };
+
+/** The same directory, or null where the frontend is not part of the build. */
+export const locatePublicDir = (): string | null => {
+  try {
+    return findPublicDir();
+  } catch {
+    return null;
+  }
+};

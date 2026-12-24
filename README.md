@@ -75,6 +75,7 @@ The fastest way to get started with Taskosaur is using Docker Compose:
 2. **Set up environment variables**
    ```bash
    cp .env.example .env
+   node scripts/generate-secrets.js
    ```
    This creates the .env file used for the app, you may customize the values, if you need.
    
@@ -128,13 +129,13 @@ If you prefer to run services locally:
    NODE_ENV=development
 
    # Authentication & Security
-   JWT_SECRET="your-jwt-secret-key-change-this"
-   JWT_REFRESH_SECRET="your-refresh-secret-key-change-this-too"
+   JWT_SECRET=""          # fill all blank secrets with: npm run setup:secrets
+   JWT_REFRESH_SECRET=""
    JWT_EXPIRES_IN="15m"
    JWT_REFRESH_EXPIRES_IN="7d"
 
    # Encryption for sensitive data
-   ENCRYPTION_KEY="your-64-character-hex-encryption-key-change-this-to-random-value"
+   ENCRYPTION_KEY=""
 
    # Redis Configuration (for Bull Queue)
    REDIS_HOST=localhost
@@ -227,7 +228,7 @@ npm run build:dist       # Build complete distribution package
 
 #### Database Operations
 
-All seed commands are **idempotent** and safe to run multiple times:
+All seed commands are **idempotent** and safe to run multiple times. Seeded accounts get the password in `SEED_PASSWORD`, or a random one that is printed once when they are created:
 
 ```bash
 npm run db:migrate         # Run database migrations
@@ -327,7 +328,11 @@ taskosaur/
      - **OpenRouter** (100+ models, free options): `https://openrouter.ai/api/v1`
      - **OpenAI** (GPT models): `https://api.openai.com/v1`
      - **Anthropic** (Claude models): `https://api.anthropic.com/v1`
-     - **Local AI** (Ollama, etc.): Your local endpoint
+     - **Ollama** (self-hosted): `http://192.168.1.10:11434`
+     - **OpenAI-compatible** (llama.cpp, vLLM, LM Studio): `http://192.168.1.10:8080/v1`. Choose "OpenAI-compatible" as the provider. The API key is optional
+   - Use **Test Connection**, then save. The chat icon appears in the header straight away
+
+   A model server on `localhost` or a private address has to be allowed by whoever runs Taskosaur, by setting `AI_ALLOW_PRIVATE_ENDPOINTS=true` and listing the host in `AI_ALLOWED_HOSTS`. It is off by default because any signed-in user can edit their own AI settings.
 
 3. **Start Managing with AI**
    - Open the AI chat panel (sparkles icon)
@@ -601,8 +606,8 @@ _Taskosaur is actively under development. The following features represent our p
    DATABASE_URL="postgresql://your-db-username:your-db-password@localhost:5432/taskosaur"
 
    # Authentication
-   JWT_SECRET="your-jwt-secret-key-change-this"
-   JWT_REFRESH_SECRET="your-refresh-secret-key-change-this-too"
+   JWT_SECRET=""          # fill all blank secrets with: npm run setup:secrets
+   JWT_REFRESH_SECRET=""
    JWT_EXPIRES_IN="15m"
    JWT_REFRESH_EXPIRES_IN="7d"
 
@@ -793,10 +798,12 @@ cd taskosaur
 
 # Setup environment variables
 cp .env.example .env
+node scripts/generate-secrets.js
 ```
 
 **⚠️ IMPORTANT:** Edit `.env` and update with secure production values:
-- Generate strong unique secrets for `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ENCRYPTION_KEY`
+- `generate-secrets.js` fills the blank `JWT_SECRET`, `JWT_REFRESH_SECRET` and `ENCRYPTION_KEY`. The server refuses to start in production without them, or with a value that was published in this repository
+- Set `TRUST_PROXY` to the number of reverse proxies in front of the server, so rate limits count real client addresses
 - Set secure database credentials
 - Configure your domain URLs (`FRONTEND_URL`, `CORS_ORIGIN`, `NEXT_PUBLIC_API_BASE_URL`)
 - Configure SMTP settings for email notifications
@@ -848,8 +855,14 @@ NODE_ENV=production
 DATABASE_URL="postgresql://username:password@your-db-host:5432/taskosaur"
 
 # Authentication
-JWT_SECRET="your-secure-production-jwt-secret"
-JWT_REFRESH_SECRET="your-secure-production-refresh-secret"
+JWT_SECRET=""              # openssl rand -hex 32
+JWT_REFRESH_SECRET=""      # openssl rand -hex 32
+
+# Encryption for stored credentials
+ENCRYPTION_KEY=""          # openssl rand -hex 32
+
+# Number of reverse proxies in front of the server
+TRUST_PROXY=1
 
 # Redis Configuration
 REDIS_HOST="your-redis-host"

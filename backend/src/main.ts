@@ -1,6 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { ConfigService } from '@nestjs/config';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import * as express from 'express';
 import { Logger, ValidationPipe } from '@nestjs/common';
@@ -9,6 +10,8 @@ import {
   findPublicDir,
 } from './middleware/static-routing.middleware';
 import { RequestContextInterceptor } from './common/request-context.interceptor';
+import { securityHeaders } from './common/security-headers';
+import { parseTrustProxy } from './common/trust-proxy';
 import * as cookieParser from 'cookie-parser';
 
 // Suppress unhandled promise rejections from Redis connection failures
@@ -31,10 +34,22 @@ process.on('unhandledRejection', (reason: unknown) => {
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
   const configService = app.get(ConfigService);
 
   const appConfig = configService.get('app');
+
+  // Rate limits count per client address, which behind a proxy is only known
+  // from X-Forwarded-For. It is believed only when the operator says how many
+  // proxies to trust, since a direct client could otherwise invent its own.
+  const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+  if (trustProxy !== undefined) {
+    app.set('trust proxy', trustProxy);
+  }
+
+  // First, so that the statically served frontend gets them too.
+  const publicDir = findPublicDir();
+  app.use(securityHeaders(publicDir));
 
   // Increase body parser limits for AI chat and large payloads
   app.use(express.json({ limit: '10mb' }));
@@ -73,7 +88,6 @@ async function bootstrap() {
   const host = appConfig.host || '0.0.0.0';
 
   // Serve static files from public directory (JS, CSS, images, etc.)
-  const publicDir = findPublicDir();
   app.use(express.static(publicDir));
   app.useGlobalInterceptors(new RequestContextInterceptor());
   // Serve Next.js static HTML files and handle dynamic routing

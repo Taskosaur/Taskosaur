@@ -8,7 +8,9 @@ const __dirname = path.dirname(__filename);
 const authFile = path.join(__dirname, '.auth/user.json');
 
 const ADMIN_EMAIL = 'admin@taskosaur.com';
-const ADMIN_PASSWORD = 'password123';
+// The password the seed ran with. See SEED_PASSWORD in .env.example.
+const ADMIN_PASSWORD = process.env.SEED_PASSWORD ?? '';
+if (!ADMIN_PASSWORD) throw new Error('Set SEED_PASSWORD to the password the database was seeded with');
 
 setup('authenticate', async ({ page }) => {
     await page.goto('/login');

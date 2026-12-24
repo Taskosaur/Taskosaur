@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Role, UserStatus, User } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import { announceSeedPassword, getSeedPassword } from './seed-password';
 
 @Injectable()
 export class UsersSeederService {
@@ -10,7 +11,7 @@ export class UsersSeederService {
   async seed() {
     console.log('🌱 Seeding users...');
 
-    const hashedPassword = await bcrypt.hash('password123', 10);
+    const hashedPassword = await bcrypt.hash(getSeedPassword(), 10);
 
     const usersData = [
       {
@@ -134,6 +135,7 @@ export class UsersSeederService {
     ];
 
     const createdUsers: User[] = [];
+    const newEmails: string[] = [];
     for (const userData of usersData) {
       try {
         const user = await this.prisma.user.create({
@@ -154,6 +156,7 @@ export class UsersSeederService {
           },
         });
         createdUsers.push(user);
+        newEmails.push(user.email);
         console.log(`   ✓ Created user: ${user.email}`);
       } catch (error) {
         console.error(error);
@@ -168,6 +171,7 @@ export class UsersSeederService {
       }
     }
 
+    announceSeedPassword(newEmails);
     console.log(`✅ Users seeding completed. Created/Found ${createdUsers.length} users.`);
     return createdUsers;
   }

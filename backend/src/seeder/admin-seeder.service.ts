@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Role, UserStatus, User, Organization } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import { announceSeedPassword, getSeedPassword } from './seed-password';
 import {
   DEFAULT_WORKFLOW,
   DEFAULT_TASK_STATUSES,
@@ -15,7 +16,7 @@ export class AdminSeederService {
   async seed(): Promise<User | null> {
     console.log('🌱 Seeding admin user...');
 
-    const hashedPassword = await bcrypt.hash('password123', 10);
+    const hashedPassword = await bcrypt.hash(getSeedPassword(), 10);
 
     const adminUserData = {
       email: 'admin@taskosaur.com',
@@ -52,6 +53,7 @@ export class AdminSeederService {
         },
       });
       console.log(`   ✓ Created admin user: ${adminUser.email}`);
+      announceSeedPassword([adminUser.email]);
     } catch (error) {
       console.error(error);
       console.log(`   ⚠ Admin user ${adminUserData.email} might already exist, skipping...`);

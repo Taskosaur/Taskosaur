@@ -22,6 +22,7 @@ import type {
 } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
+import { announceSeedPassword, getSeedPassword } from './seed-password';
 
 const prisma = new PrismaClient();
 
@@ -42,8 +43,6 @@ const d = (iso: string) => new Date(`${iso}T09:00:00.000Z`);
 // ---------------------------------------------------------------------------
 // Data
 // ---------------------------------------------------------------------------
-
-const DEMO_PASSWORD = 'password123';
 
 interface SeedUser {
   key: string;
@@ -1028,10 +1027,14 @@ const WORKSPACES: SeedWorkspace[] = [
 async function main() {
   console.log('🌱 Seeding Northwind Labs demo data...\n');
 
-  const password = await bcrypt.hash(DEMO_PASSWORD, 10);
+  const password = await bcrypt.hash(getSeedPassword(), 10);
 
   // --- Users -------------------------------------------------------------
   const userIds: Record<string, string> = {};
+  const existing = await prisma.user.findMany({
+    where: { email: { in: USERS.map((u) => u.email) } },
+    select: { email: true },
+  });
   for (const u of USERS) {
     const profile = {
       username: u.username,
@@ -1460,7 +1463,9 @@ async function main() {
     `\n🎉 Done. ${USERS.length} users, 1 organization, ${WORKSPACES.length} workspaces, ` +
       `${WORKSPACES.reduce((n, w) => n + w.projects.length, 0)} projects, ${taskTotal} tasks.`,
   );
-  console.log(`   Sign in as admin@taskosaur.com / ${DEMO_PASSWORD}`);
+  // Accounts that were already here keep the password they had.
+  const known = new Set(existing.map((u) => u.email));
+  announceSeedPassword(USERS.map((u) => u.email).filter((email) => !known.has(email)));
 }
 
 main()

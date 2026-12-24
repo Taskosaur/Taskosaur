@@ -22,6 +22,7 @@
         "build:frontend": "npm run build --workspace=frontend",
         "build:backend": "dotenv -- npm run build --workspace=backend",
         "start:dist": "npm run build:dist && shx cp .env dist/.env && cd dist && npm run prisma:generate && npm run start:prod",
+        "setup:secrets": "node scripts/generate-secrets.js",
         "test": "npm run test --workspaces --if-present",
         "test:frontend": "npm run test --workspace=frontend",
         "test:backend": "dotenv -- npm run test --workspace=backend",

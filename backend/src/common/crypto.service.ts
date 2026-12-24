@@ -1,21 +1,35 @@
 import { Injectable } from '@nestjs/common';
 import * as crypto from 'crypto';
+import { PUBLISHED_ENCRYPTION_KEYS } from './required-secrets';
 
 @Injectable()
 export class CryptoService {
   private readonly algorithm = 'aes-256-gcm';
   private readonly secretKey: Buffer;
+  // Never used to encrypt. Values written before the instance had a key of its
+  // own must still open, or setting a proper key would lose them.
+  private readonly publishedKeys: Buffer[];
 
   constructor() {
-    const encryptionKey = process.env.ENCRYPTION_KEY || 'default-key-for-development-only';
-    // scryptSync returns a Buffer, not a string
-    this.secretKey = crypto.scryptSync(encryptionKey, 'salt', 32);
-
-    if (!process.env.ENCRYPTION_KEY) {
-      console.warn(
-        'ENCRYPTION_KEY not found in environment variables. Using default key. Set ENCRYPTION_KEY for production.',
-      );
+    const configured = process.env.ENCRYPTION_KEY?.trim();
+    if (!configured) {
+      if (process.env.NODE_ENV === 'production') {
+        throw new Error('ENCRYPTION_KEY must be set in production');
+      }
+      console.warn('ENCRYPTION_KEY is not set. Using a published key, for development only.');
     }
+    // The raw variable, not the trimmed one, so existing ciphertext still opens.
+    const encryptionKey = configured
+      ? (process.env.ENCRYPTION_KEY as string)
+      : PUBLISHED_ENCRYPTION_KEYS[0];
+    this.secretKey = this.deriveKey(encryptionKey);
+    this.publishedKeys = PUBLISHED_ENCRYPTION_KEYS.filter((k) => k !== encryptionKey).map((k) =>
+      this.deriveKey(k),
+    );
+  }
+
+  private deriveKey(secret: string): Buffer {
+    return crypto.scryptSync(secret, 'salt', 32);
   }
 
   encrypt(text: string): string {
@@ -51,18 +65,30 @@ export class CryptoService {
       const iv = Buffer.from(ivHex, 'hex');
       const authTag = Buffer.from(authTagHex, 'hex');
 
-      const decipher = crypto.createDecipheriv(this.algorithm, this.secretKey, iv);
-      decipher.setAuthTag(authTag);
-
-      let decrypted = decipher.update(encrypted, 'hex', 'utf8');
-      decrypted += decipher.final('utf8');
-
-      return decrypted;
+      // GCM authenticates, so a wrong key fails instead of returning rubbish.
+      try {
+        return this.open(this.secretKey, iv, authTag, encrypted);
+      } catch (error) {
+        for (const key of this.publishedKeys) {
+          try {
+            return this.open(key, iv, authTag, encrypted);
+          } catch {
+            // Not written with this one either.
+          }
+        }
+        throw error;
+      }
     } catch (error) {
       console.error('Decryption failed:', error);
       // Return the original text if decryption fails (fallback for non-encrypted or corrupted data)
       return encryptedText;
     }
+  }
+
+  private open(key: Buffer, iv: Buffer, authTag: Buffer, encrypted: string): string {
+    const decipher = crypto.createDecipheriv(this.algorithm, key, iv);
+    decipher.setAuthTag(authTag);
+    return decipher.update(encrypted, 'hex', 'utf8') + decipher.final('utf8');
   }
 
   encryptJson(obj: any): string | null {

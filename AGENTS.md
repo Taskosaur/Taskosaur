@@ -21,6 +21,7 @@ Taskosaur is an open-source project management platform with conversational AI t
 ```bash
 # 1. Copy environment template
 cp .env.example .env
+node scripts/generate-secrets.js
 
 # 2. Start all services
 docker-compose -f docker-compose.dev.yml up
@@ -179,9 +180,9 @@ Key environment variables to configure:
 DATABASE_URL="postgresql://taskosaur:taskosaur@localhost:5432/taskosaur"
 
 # Authentication & Security
-JWT_SECRET="your-jwt-secret-key-change-this"
-JWT_REFRESH_SECRET="your-refresh-secret-key-change-this-too"
-ENCRYPTION_KEY="your-64-character-hex-encryption-key-change-this-to-random-value"
+JWT_SECRET=""          # fill all blank secrets with: npm run setup:secrets
+JWT_REFRESH_SECRET=""
+ENCRYPTION_KEY=""
 
 # Redis Configuration
 REDIS_HOST=localhost

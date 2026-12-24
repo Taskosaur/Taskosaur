@@ -20,6 +20,7 @@ Quick guide to run Taskosaur in development mode using Docker Compose.
 
 ```bash
 cp .env.example .env
+node scripts/generate-secrets.js
 ```
 
 Review and update `.env` with your custom values if needed (JWT secrets, SMTP settings, etc.).
@@ -163,9 +164,10 @@ The application uses environment variables for configuration. Default values are
 ### Optional: Custom Configuration
 
 To customize environment variables:
-1. Copy `.env.example` to `.env`:
+1. Copy `.env.example` to `.env` and fill in its blank secrets:
    ```bash
    cp .env.example .env
+   node scripts/generate-secrets.js
    ```
 2. Edit `.env` with your custom values (JWT secrets, encryption keys, SMTP settings, etc.)
 3. Docker Compose will automatically load the `.env` file if it exists
@@ -184,7 +186,7 @@ The Docker entrypoint script (`docker/entrypoint-dev.sh`) automatically performs
 2. **Generate Prisma Client**: Runs `npm run db:generate`
 3. **Database Migrations**: Runs `npm run db:migrate`
 4. **Seed Database**: Runs `npm run db:seed` (idempotent)
-5. **Seed Admin**: Runs `npm run db:seed:admin` (idempotent)
+5. **Seed Admin**: Runs `npm run db:seed:admin` (idempotent). The admin password is `SEED_PASSWORD` from `.env`, or a random one printed in the container log when the account is created
 6. **Start Application**: Launches the development server
 
 All seed operations are idempotent, so restarting containers won't create duplicate data.

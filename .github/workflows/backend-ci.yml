@@ -63,7 +63,8 @@ jobs:
       - name: Create .env files
         run: |
           cp .env.example .env
-          cp .env.example .env.test
+          node scripts/generate-secrets.js .env
+          cp .env .env.test
           # Override DATABASE_URL for tests to point to the service container
           echo "DATABASE_URL=\"postgresql://postgres:password@localhost:5432/taskosaur_test?schema=public\"" >> .env.test
 

@@ -96,12 +96,13 @@ services:
       CORS_ORIGIN: http://localhost:3000
       NEXT_PUBLIC_API_BASE_URL: http://localhost:3000/api
 
-      # Security - CHANGE THESE VALUES!
-      JWT_SECRET: your-secure-jwt-secret-minimum-32-characters
-      JWT_REFRESH_SECRET: your-secure-refresh-secret-minimum-32-characters
+      # Security. Set these three in a .env file next to this one. The server
+      # will not start without them. Generate each with: openssl rand -hex 32
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
       JWT_EXPIRES_IN: 15m
       JWT_REFRESH_EXPIRES_IN: 7d
-      ENCRYPTION_KEY: your-64-character-hex-encryption-key-change-this
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
 
       # Email Configuration (optional)
       SMTP_HOST: ${SMTP_HOST:-}
@@ -182,6 +183,12 @@ docker compose down -v
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `NODE_ENV` | `production` | Node environment |
+| `TRUST_PROXY` | (unset) | Number of reverse proxies in front of the server, so rate limits count real client addresses |
+| `BOOTSTRAP_ADMIN_EMAIL` | (unset) | Existing account the setup page may promote when an instance has users but no administrator |
+| `AI_ALLOW_PRIVATE_ENDPOINTS` | `false` | Allow AI endpoints on the server's own network, for example Ollama or llama.cpp |
+| `AI_ALLOWED_HOSTS` | any public host | Hostnames an AI endpoint may point at |
+| `MAIL_ALLOW_PRIVATE_HOSTS` | `false` | Allow project inbox mail servers on the server's own network |
+| `MAIL_ALLOWED_HOSTS` | any public host | Hostnames a project inbox may connect to |
 | `FRONTEND_URL` | `http://localhost:3000` | Frontend URL for links |
 | `CORS_ORIGIN` | `http://localhost:3000` | CORS allowed origin |
 | `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:3000/api` | API endpoint URL |
