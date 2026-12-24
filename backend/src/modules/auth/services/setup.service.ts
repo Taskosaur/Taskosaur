@@ -1,4 +1,4 @@
-import { Injectable, ConflictException, Logger } from '@nestjs/common';
+import { Injectable, ConflictException, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { SetupAdminDto } from '../dto/setup-admin.dto';
 import { Role, UserStatus } from '@prisma/client';
@@ -8,8 +8,10 @@ import { JwtPayload } from '../strategies/jwt.strategy';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 
+const SETUP_LOCK_ID = 7203118;
+
 @Injectable()
-export class SetupService {
+export class SetupService implements OnApplicationBootstrap {
   private readonly logger = new Logger(SetupService.name);
   private static setupInProgress = false;
 
@@ -18,6 +20,50 @@ export class SetupService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
   ) {}
+
+  /**
+   * Signing in never makes anyone an administrator. An instance that has users
+   * but no administrator can only be recovered by whoever controls its
+   * environment, by naming an existing account in BOOTSTRAP_ADMIN_EMAIL.
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    try {
+      await this.ensureAdministrator();
+    } catch (error) {
+      this.logger.error(`Could not check for an administrator: ${(error as Error).message}`);
+    }
+  }
+
+  async ensureAdministrator(): Promise<void> {
+    const admin = await this.prisma.user.findFirst({
+      where: { role: Role.SUPER_ADMIN, deletedAt: null },
+      select: { id: true },
+    });
+    if (admin || (await this.isSetupRequired())) return;
+
+    const email = this.configService.get<string>('BOOTSTRAP_ADMIN_EMAIL')?.trim();
+    if (!email) {
+      this.logger.warn(
+        'No administrator exists. Set BOOTSTRAP_ADMIN_EMAIL to the email of an existing ' +
+          'account and restart to make it one.',
+      );
+      return;
+    }
+
+    const { count } = await this.prisma.user.updateMany({
+      where: {
+        email: { equals: email, mode: 'insensitive' },
+        status: UserStatus.ACTIVE,
+        deletedAt: null,
+      },
+      data: { role: Role.SUPER_ADMIN },
+    });
+    if (count > 0) {
+      this.logger.warn('The BOOTSTRAP_ADMIN_EMAIL account is now an administrator.');
+    } else {
+      this.logger.error('BOOTSTRAP_ADMIN_EMAIL does not match an active account.');
+    }
+  }
 
   async isSetupRequired(): Promise<boolean> {
     const userCount = await this.prisma.user.count();
@@ -33,7 +79,10 @@ export class SetupService {
 
     try {
       return await this.prisma.$transaction(async (prismaTransaction): Promise<AuthResponseDto> => {
-        // Double-check no users exist
+        // Held until the transaction ends, so two requests cannot both find the
+        // table empty, even when they reach different instances.
+        await prismaTransaction.$executeRaw`SELECT pg_advisory_xact_lock(${SETUP_LOCK_ID})`;
+
         const userCount = await prismaTransaction.user.count();
         if (userCount > 0) {
           throw new ConflictException('System setup has already been completed');
@@ -95,6 +144,7 @@ export class SetupService {
 
         const accessToken = this.jwtService.sign(payload);
         const refreshToken = this.jwtService.sign(payload, {
+          secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
           expiresIn: this.configService.get<string>('JWT_REFRESH_EXPIRES_IN', '7d') as any,
         });
 

@@ -12,6 +12,7 @@ import {
   Req,
   ParseUUIDPipe,
   UnauthorizedException,
+  BadRequestException,
 } from '@nestjs/common';
 import { Response, Request } from 'express';
 import { ConfigService } from '@nestjs/config';
@@ -25,6 +26,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { VerifyResetTokenResponseDto } from './dto/verify-reset-token.dto';
 import { SetupAdminDto } from './dto/setup-admin.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { AuthRateLimit, AuthRateLimitGuard } from './guards/auth-rate-limit.guard';
 import { Public } from './decorators/public.decorator';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { SetupService } from './services/setup.service';
@@ -39,6 +41,7 @@ export enum ScopeType {
   TASK = 'task',
 }
 @ApiTags('Authentication')
+@UseGuards(AuthRateLimitGuard)
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -51,7 +54,7 @@ export class AuthController {
   ) {}
 
   private getEncryptionSecret(): string {
-    return this.configService.get<string>('JWT_SECRET') || 'fallback-secret';
+    return this.configService.getOrThrow<string>('JWT_SECRET');
   }
 
   private setRefreshTokenCookie(res: Response, refreshToken: string): void {
@@ -71,6 +74,7 @@ export class AuthController {
   }
 
   @Public()
+  @AuthRateLimit({ windowMinutes: 15, perIp: 300, perIpAndEmail: 20 })
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'User login' })
@@ -94,6 +98,7 @@ export class AuthController {
   }
 
   @Public()
+  @AuthRateLimit({ windowMinutes: 60, perIp: 60 })
   @Post('register')
   @ApiOperation({ summary: 'User registration' })
   @ApiBody({ type: RegisterDto })
@@ -133,6 +138,7 @@ export class AuthController {
   }
 
   @Public()
+  @AuthRateLimit({ windowMinutes: 15, perIp: 1500 })
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Refresh access token' })
@@ -236,6 +242,7 @@ export class AuthController {
   }
 
   @Public()
+  @AuthRateLimit({ windowMinutes: 60, perIp: 60, perEmail: 5 })
   @Post('forgot-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Send password reset email' })
@@ -269,6 +276,7 @@ export class AuthController {
   }
 
   @Public()
+  @AuthRateLimit({ windowMinutes: 15, perIp: 60 })
   @Get('verify-reset-token/:token')
   @ApiOperation({ summary: 'Verify password reset token' })
   @ApiResponse({
@@ -285,6 +293,7 @@ export class AuthController {
   }
 
   @Public()
+  @AuthRateLimit({ windowMinutes: 15, perIp: 60 })
   @Post('reset-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reset user password with token' })
@@ -312,7 +321,7 @@ export class AuthController {
   ): Promise<{ success: boolean; message: string }> {
     // Validate that passwords match
     if (resetPasswordDto.password !== resetPasswordDto.confirmPassword) {
-      throw new Error('Passwords do not match');
+      throw new BadRequestException('Passwords do not match');
     }
 
     await this.authService.resetPassword(resetPasswordDto.token, resetPasswordDto.password);
@@ -344,6 +353,7 @@ export class AuthController {
   }
 
   @Public()
+  @AuthRateLimit({ windowMinutes: 15, perIp: 20 })
   @Post('setup')
   @ApiOperation({ summary: 'Setup super admin user (first-time setup only)' })
   @ApiBody({ type: SetupAdminDto })

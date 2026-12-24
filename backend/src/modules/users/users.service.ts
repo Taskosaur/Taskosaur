@@ -306,9 +306,10 @@ export class UsersService {
   }
 
   // Password reset related methods
-  findByResetToken(resetToken: string) {
-    return this.prisma.user.findUnique({
-      where: { resetToken },
+  findByActiveResetToken(hashedToken: string) {
+    return this.prisma.user.findFirst({
+      where: { resetToken: hashedToken, resetTokenExpiry: { gt: new Date() } },
+      select: { id: true, email: true, firstName: true, lastName: true },
     });
   }
 
@@ -326,31 +327,6 @@ export class UsersService {
     });
   }
 
-  findAllUsersWithResetTokens() {
-    return this.prisma.user.findMany({
-      where: {
-        resetToken: { not: null },
-        resetTokenExpiry: { gte: new Date() },
-      },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        resetToken: true,
-        resetTokenExpiry: true,
-      },
-    });
-  }
-  async clearResetToken(userId: string): Promise<void> {
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        resetToken: null,
-        resetTokenExpiry: null,
-      },
-    });
-  }
   async updatePassword(userId: string, hashedPassword: string): Promise<void> {
     await this.prisma.user.update({
       where: { id: userId },

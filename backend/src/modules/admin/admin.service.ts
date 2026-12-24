@@ -6,12 +6,12 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { hashResetToken } from '../auth/reset-token.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { EmailService } from '../email/email.service';
 import { Role, UserStatus } from '@prisma/client';
 import * as crypto from 'crypto';
-import * as bcrypt from 'bcrypt';
 import * as nodemailer from 'nodemailer';
 
 @Injectable()
@@ -301,11 +301,10 @@ export class AdminService {
     // Generate a reset token, store the hash, email the plain token to the user
     const resetToken = crypto.randomBytes(32).toString('hex');
     const resetTokenExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
-    const hashedResetToken = await bcrypt.hash(resetToken, 10);
 
     await this.prisma.user.update({
       where: { id },
-      data: { resetToken: hashedResetToken, resetTokenExpiry },
+      data: { resetToken: hashResetToken(resetToken), resetTokenExpiry },
     });
 
     const resetUrl = `${this.configService.get('FRONTEND_URL', 'http://localhost:3000')}/reset-password?token=${resetToken}`;

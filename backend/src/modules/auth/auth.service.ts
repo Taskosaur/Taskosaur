@@ -3,6 +3,7 @@ import {
   UnauthorizedException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -17,6 +18,7 @@ import { JwtPayload } from './strategies/jwt.strategy';
 import { SYSTEM_USER_ID } from '../../common/constants';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { Role } from '@prisma/client';
+import { hashResetToken } from './reset-token.util';
 import { SettingsService } from '../settings/settings.service';
 
 @Injectable()
@@ -57,29 +59,6 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    // Bootstrap: the first account to sign in on a fresh instance becomes the
-    // administrator, so a new deployment is not left with nobody able to
-    // administer it.
-    //
-    // The condition is "this instance has no administrator yet", not "you are
-    // the oldest account". Those differ once the founding account is deleted:
-    // DELETE /users/:id removes the row outright, so an oldest-account test
-    // would then match whoever is next in line and silently make them a
-    // SUPER_ADMIN at their next login, which nobody asked for.
-    if (user.role !== Role.SUPER_ADMIN) {
-      const existingAdmin = await this.prisma.user.findFirst({
-        where: { role: Role.SUPER_ADMIN, deletedAt: null },
-        select: { id: true },
-      });
-      if (!existingAdmin) {
-        await this.prisma.user.update({
-          where: { id: user.id },
-          data: { role: Role.SUPER_ADMIN },
-        });
-        user.role = Role.SUPER_ADMIN;
-      }
-    }
-
     const payload: JwtPayload = {
       sub: user.id,
       email: user.email,
@@ -115,6 +94,15 @@ export class AuthService {
   }
 
   async register(registerDto: RegisterDto): Promise<AuthResponseDto> {
+    // The first account has to be the administrator created by the setup flow.
+    // An ordinary registration before that would close setup for good and leave
+    // the instance with nobody able to run it.
+    if (!(await this.usersService.checkUsersExist())) {
+      throw new ForbiddenException(
+        'This instance has not been set up yet. Create the administrator account first.',
+      );
+    }
+
     // Check if registration is allowed (default: enabled)
     const registrationEnabledValue = await this.settingsService.get('registration_enabled');
     const registrationEnabled = registrationEnabledValue !== 'false';
@@ -305,8 +293,11 @@ export class AuthService {
       const resetToken = crypto.randomBytes(32).toString('hex');
       const resetTokenExpiry = new Date();
       resetTokenExpiry.setHours(resetTokenExpiry.getHours() + 24);
-      const hashedResetToken = await bcrypt.hash(resetToken, 10);
-      await this.usersService.updateResetToken(user.id, hashedResetToken, resetTokenExpiry);
+      await this.usersService.updateResetToken(
+        user.id,
+        hashResetToken(resetToken),
+        resetTokenExpiry,
+      );
       const resetUrl = `${this.configService.get('FRONTEND_URL', 'http://localhost:3000')}/reset-password?token=${resetToken}`;
       await this.emailService.sendPasswordResetEmail(user.email, {
         userName: user.firstName,
@@ -336,32 +327,11 @@ export class AuthService {
         return { isValid: false };
       }
 
-      // Find all users with active reset tokens
-      const users = await this.usersService.findAllUsersWithResetTokens();
-      let validUser: any = null;
-
-      // Check each user's hashed token (since we hash tokens before storing)
-      for (const user of users) {
-        const resetToken = user.resetToken;
-        if (resetToken !== null && (await bcrypt.compare(token, resetToken))) {
-          // Check if token is not expired
-          if (user.resetTokenExpiry && user.resetTokenExpiry > new Date()) {
-            validUser = user;
-            break;
-          }
-        }
-      }
-
+      const validUser = await this.usersService.findByActiveResetToken(hashResetToken(token));
       if (!validUser) {
         return { isValid: false };
       }
 
-      // Check if token is expired
-      if (!validUser.resetTokenExpiry || new Date() > validUser.resetTokenExpiry) {
-        // Clean up expired token
-        await this.usersService.clearResetToken(validUser.id as string);
-        return { isValid: false };
-      }
       return {
         isValid: true,
         user: {
@@ -398,31 +368,9 @@ export class AuthService {
         );
       }*/
 
-      // Find all users with active reset tokens
-      const users = await this.usersService.findAllUsersWithResetTokens();
-      let validUser: any = null;
-
-      // Check each user's hashed token
-      for (const user of users) {
-        const resetToken = user.resetToken;
-        if (resetToken !== null && (await bcrypt.compare(token, resetToken))) {
-          // Check if token is not expired
-          if (user.resetTokenExpiry && user.resetTokenExpiry > new Date()) {
-            validUser = user;
-            break;
-          }
-        }
-      }
-
+      const validUser = await this.usersService.findByActiveResetToken(hashResetToken(token));
       if (!validUser) {
         throw new BadRequestException('Invalid or expired reset token');
-      }
-
-      // Check if token is expired (double check)
-      if (!validUser.resetTokenExpiry || new Date() > validUser.resetTokenExpiry) {
-        // Clean up expired token
-        await this.usersService.clearResetToken(validUser.id as string);
-        throw new BadRequestException('Reset token has expired');
       }
 
       // Hash new password
@@ -459,8 +407,8 @@ export class AuthService {
       });
 
       // Send password reset confirmation email
-      await this.emailService.sendPasswordResetConfirmationEmail(validUser.email as string, {
-        userName: validUser.firstName as string,
+      await this.emailService.sendPasswordResetConfirmationEmail(validUser.email, {
+        userName: validUser.firstName,
         resetTime: new Date().toLocaleString(),
       });
 

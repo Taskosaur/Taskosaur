@@ -175,6 +175,7 @@ export class OidcService {
       '';
     const externalId = claims.sub;
     const emailVerified = claims.email_verified === true;
+    const emailUnverified = claims.email_verified === false;
 
     if (!externalId || typeof externalId !== 'string') {
       throw new BadRequestException('SSO provider did not return a valid user identifier');
@@ -188,6 +189,7 @@ export class OidcService {
       externalId,
       config.providerName,
       emailVerified,
+      emailUnverified,
     );
 
     if (!user) {
@@ -235,6 +237,7 @@ export class OidcService {
     externalId: string,
     provider: string,
     emailVerified: boolean = false,
+    emailUnverified: boolean = false,
   ) {
     // Try finding by externalId first (most reliable)
     let user = await this.prisma.user.findUnique({
@@ -258,11 +261,25 @@ export class OidcService {
       if (user.status !== 'ACTIVE') {
         throw new BadRequestException('Your account is inactive. Contact your administrator.');
       }
+      // Linking hands over the account, so an address the provider itself says it
+      // has not verified is not enough. Many providers omit the claim, and those
+      // keep working.
+      if (emailUnverified) {
+        throw new BadRequestException(
+          'Your SSO provider has not verified this email address, so it cannot be linked to the existing account.',
+        );
+      }
       // Link existing account with SSO
       return this.prisma.user.update({
         where: { id: user.id },
         data: { externalId, externalProvider: provider, source: UserSource.SSO },
       });
+    }
+
+    if ((await this.prisma.user.count()) === 0) {
+      throw new BadRequestException(
+        'This instance has not been set up yet. Create the administrator account first.',
+      );
     }
 
     // Check if registration is allowed for new users

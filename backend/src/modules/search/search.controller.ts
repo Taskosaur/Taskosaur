@@ -21,11 +21,11 @@ import { GlobalSearchDto, AdvancedSearchDto } from './dto/search.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { User } from '@prisma/client';
-import { RateLimit } from '../public/guards/public-rate-limit.guard';
+import { PublicRateLimitGuard, RateLimit } from '../public/guards/public-rate-limit.guard';
 @ApiTags('Search')
 @ApiBearerAuth('JWT-auth')
-@UseGuards(JwtAuthGuard)
-@RateLimit(30, 60000) // 30 requests per minute for authenticated search
+@UseGuards(JwtAuthGuard, PublicRateLimitGuard)
+@RateLimit(60, 60000) // 60 searches per minute per user
 @Controller('search')
 export class SearchController {
   constructor(private readonly searchService: SearchService) {}
@@ -182,9 +182,13 @@ export class SearchController {
     },
   })
   @ApiResponse({ status: 400, description: 'Invalid query parameter' })
-  getSuggestions(@Query('q') query: string, @Query('limit') limit?: string) {
-    const limitNum = limit ? parseInt(limit, 10) : 10;
-    return this.searchService.getSuggestions(query, limitNum);
+  getSuggestions(
+    @CurrentUser() user: User,
+    @Query('q') query: string,
+    @Query('limit') limit?: string,
+  ) {
+    const limitNum = Math.min(Math.max(parseInt(limit ?? '', 10) || 10, 1), 50);
+    return this.searchService.getSuggestions(query, user.id, limitNum);
   }
 
   @Get('quick')

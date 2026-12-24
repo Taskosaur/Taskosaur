@@ -1,14 +1,14 @@
-import {
-  Injectable,
-  CanActivate,
-  ExecutionContext,
-  HttpException,
-  HttpStatus,
-} from '@nestjs/common';
+import { Injectable, CanActivate, ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { Request, Response } from 'express';
+import { RateLimitStore, tooManyRequests } from 'src/common/rate-limit.store';
 
-// For now, using in-memory storage. In production, use Redis
-const rateLimitStore = new Map<string, { count: number; resetTime: number }>();
+const store = new RateLimitStore();
+
+interface RateLimitConfig {
+  limit: number;
+  windowMs: number;
+}
 
 export const RATE_LIMIT_KEY = 'rate_limit';
 export const RateLimit = (limit: number, windowMs: number = 60000) => {
@@ -30,72 +30,35 @@ export class PublicRateLimitGuard implements CanActivate {
   constructor(private reflector: Reflector) {}
 
   canActivate(context: ExecutionContext): boolean {
-    const request = context.switchToHttp().getRequest();
-    const ip = this.getClientIp(request as { ip?: string; connection?: { remoteAddress?: string }; socket?: { remoteAddress?: string }; headers?: Record<string, string | string[]> });
-    const endpoint = this.getEndpointType(request.url as string);
+    const request = context.switchToHttp().getRequest<Request & { user?: { id?: string } }>();
+    // The path only. A query string is the caller's to write, and would let a
+    // request choose which bucket it is counted in.
+    const endpoint = this.getEndpointType(request.originalUrl.split('?')[0]);
+    const handler = context.getHandler();
+    const controller = context.getClass();
 
-    // Get rate limit from decorator or use default
-    const rateLimitConfig =
-      this.reflector.getAllAndOverride<{ limit: number; windowMs: number }>(
-        RATE_LIMIT_KEY,
-        [context.getHandler(), context.getClass()],
-      ) || this.getDefaultLimit(endpoint);
+    const onHandler = this.reflector.get<RateLimitConfig | undefined>(RATE_LIMIT_KEY, handler);
+    const onClass = this.reflector.get<RateLimitConfig | undefined>(RATE_LIMIT_KEY, controller);
+    const { limit, windowMs } = onHandler ?? onClass ?? this.getDefaultLimit(endpoint);
 
-    const key = `${ip}:${endpoint}`;
-    const now = Date.now();
-    const windowMs = rateLimitConfig.windowMs;
-    const limit = rateLimitConfig.limit;
+    // A declared limit counts exactly the routes it is written on.
+    const bucket = onHandler
+      ? `${controller.name}.${handler.name}`
+      : onClass
+        ? controller.name
+        : endpoint;
+    // A signed-in caller is counted as themselves, so colleagues behind one
+    // address do not use up each other's allowance.
+    const caller = request.user?.id ? `user:${request.user.id}` : `ip:${request.ip ?? 'unknown'}`;
 
-    // Get or create rate limit entry
-    let entry = rateLimitStore.get(key);
+    const window = store.hit(`${caller}|${bucket}`, windowMs);
+    if (window.count > limit) throw tooManyRequests(window.resetTime);
 
-    if (!entry || now > entry.resetTime) {
-      // Create new window
-      entry = {
-        count: 1,
-        resetTime: now + windowMs,
-      };
-    } else {
-      // Increment count in current window
-      entry.count++;
-    }
-
-    rateLimitStore.set(key, entry);
-
-    // Check if limit exceeded
-    if (entry.count > limit) {
-      throw new HttpException(
-        {
-          message: 'Rate limit exceeded',
-          error: 'Too Many Requests',
-          statusCode: 429,
-          retryAfter: Math.ceil((entry.resetTime - now) / 1000),
-        },
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
-
-    // Add rate limit headers
-    const response = context.switchToHttp().getResponse<{ setHeader: (name: string, value: number) => void }>();
+    const response = context.switchToHttp().getResponse<Response>();
     response.setHeader('X-RateLimit-Limit', limit);
-    response.setHeader(
-      'X-RateLimit-Remaining',
-      Math.max(0, limit - entry.count),
-    );
-    response.setHeader('X-RateLimit-Reset', Math.ceil(entry.resetTime / 1000));
-
+    response.setHeader('X-RateLimit-Remaining', Math.max(0, limit - window.count));
+    response.setHeader('X-RateLimit-Reset', Math.ceil(window.resetTime / 1000));
     return true;
-  }
-
-  private getClientIp(request: { ip?: string; connection?: { remoteAddress?: string }; socket?: { remoteAddress?: string }; headers?: Record<string, string | string[]> }): string {
-    const forwardedFor = request.headers?.['x-forwarded-for'];
-    const forwardedIp = typeof forwardedFor === 'string' ? forwardedFor.split(',')[0] : Array.isArray(forwardedFor) ? forwardedFor[0] : undefined;
-
-    return request.ip ||
-           request.connection?.remoteAddress ||
-           request.socket?.remoteAddress ||
-           forwardedIp ||
-           'unknown';
   }
 
   private getEndpointType(url: string): string {
@@ -122,16 +85,6 @@ export class PublicRateLimitGuard implements CanActivate {
     };
 
     return limits[endpoint] || limits.default;
-  }
-
-  // Cleanup old entries periodically (should be called by a cron job)
-  static cleanup(): void {
-    const now = Date.now();
-    for (const [key, entry] of rateLimitStore.entries()) {
-      if (now > entry.resetTime) {
-        rateLimitStore.delete(key);
-      }
-    }
   }
 }
 
