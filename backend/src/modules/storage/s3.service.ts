@@ -71,20 +71,6 @@ export class S3Service {
     await this.s3Client.send(command);
   }
 
-  async getPutPresignedUrl(key: string): Promise<string> {
-    const contentType = mime.getType(key) || 'application/octet-stream';
-    const command = new PutObjectCommand({
-      Bucket: this.bucketName,
-      Key: key,
-      ContentType: contentType,
-    });
-
-    const url = await getSignedUrl(this.s3Client, command, {
-      expiresIn: 30 * 60,
-    });
-    return url;
-  }
-
   async getGetPresignedUrl(key: string): Promise<string> {
     const command = new GetObjectCommand({
       Bucket: this.bucketName,
