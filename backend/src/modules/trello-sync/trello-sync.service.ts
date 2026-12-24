@@ -200,7 +200,10 @@ export class TrelloSyncService {
         try {
           const cardIds = batch.map((c) => c.id);
           const existingTasks = await this.prisma.task.findMany({
-            where: { trelloCardId: { in: cardIds } },
+            // An id from outside is only unique where it was issued, and the
+            // caller chooses where it comes from. A match elsewhere is somebody
+            // else's task, so only this project's tasks can be updated.
+            where: { projectId: sync.projectId, trelloCardId: { in: cardIds } },
             select: { id: true, trelloCardId: true },
           });
           const existingMap = new Map(existingTasks.map((t) => [t.trelloCardId, t]));
@@ -256,7 +259,10 @@ export class TrelloSyncService {
               await tx.task.createMany({ data: toCreate as any[] });
 
               const createdTasks = await tx.task.findMany({
-                where: { trelloCardId: { in: toCreate.map((c) => c.trelloCardId as string) } },
+                where: {
+                  projectId: sync.projectId!,
+                  trelloCardId: { in: toCreate.map((c) => c.trelloCardId as string) },
+                },
                 select: { id: true },
               });
 

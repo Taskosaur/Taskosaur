@@ -327,10 +327,10 @@ model Task {
   allowEmailReplies Boolean      @default(false) @map("allow_email_replies")
 
   // Trello Integration
-  trelloCardId String? @unique @map("trello_card_id")
+  trelloCardId String? @map("trello_card_id")
 
   // Jira Integration
-  jiraIssueId String? @unique @map("jira_issue_id")
+  jiraIssueId String? @map("jira_issue_id")
 
   // Recurrence fields
   isRecurring     Boolean @default(false) @map("is_recurring")
@@ -360,6 +360,8 @@ model Task {
   taskRanks       TaskRank[]
 
   @@unique([projectId, taskNumber])
+  @@unique([projectId, trelloCardId])
+  @@unique([projectId, jiraIssueId])
   @@index([emailThreadId])
   @@map("tasks")
 }

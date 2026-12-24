@@ -225,8 +225,11 @@ export class JiraSyncService {
         try {
           const issueIds = batch.map((i) => i.id);
           const existingTasks = await this.prisma.task.findMany({
-            where: { jiraIssueId: { in: issueIds } },
-            select: { id: true, jiraIssueId: true, projectId: true, slug: true, taskNumber: true },
+            // An id from outside is only unique where it was issued, and the
+            // caller chooses where it comes from. A match elsewhere is somebody
+            // else's task, so only this project's tasks can be updated.
+            where: { projectId: sync.projectId, jiraIssueId: { in: issueIds } },
+            select: { id: true, jiraIssueId: true },
           });
           const existingMap = new Map(existingTasks.map((t) => [t.jiraIssueId, t]));
 
@@ -291,14 +294,6 @@ export class JiraSyncService {
                 priority,
                 updatedBy: userId,
               };
-              if (existing.projectId !== sync.projectId) {
-                currentTaskNumber++;
-                updateData.projectId = sync.projectId;
-                updateData.taskNumber = currentTaskNumber;
-                updateData.slug = `${projectInfo.taskPrefix}-${currentTaskNumber}`;
-                updateData.sprintId = defaultSprintId || null;
-                updateData.parentTaskId = null;
-              }
               toUpdate.push({ id: existing.id, data: updateData });
             } else {
               currentTaskNumber++;
@@ -329,7 +324,10 @@ export class JiraSyncService {
               await tx.task.createMany({ data: toCreate as any[] });
 
               const createdTasks = await tx.task.findMany({
-                where: { jiraIssueId: { in: toCreate.map((c) => c.jiraIssueId as string) } },
+                where: {
+                  projectId: sync.projectId!,
+                  jiraIssueId: { in: toCreate.map((c) => c.jiraIssueId as string) },
+                },
                 select: { id: true },
               });
 
