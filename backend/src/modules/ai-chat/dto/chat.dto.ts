@@ -2,6 +2,20 @@ import { IsString, IsNotEmpty, IsOptional, IsArray, ValidateNested, IsIn } from 
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
+/** How a user can say what their endpoint speaks. 'auto' goes by its hostname. */
+export const AI_PROVIDERS = [
+  'auto',
+  'openai-compatible',
+  'ollama',
+  'openrouter',
+  'openai',
+  'anthropic',
+  'google',
+  'cohere',
+] as const;
+
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+
 export class ChatMessageDto {
   @ApiProperty({
     description: 'Role of the message sender',
@@ -105,6 +119,14 @@ export class TestConnectionDto {
   // @IsUrl()
   @IsNotEmpty()
   apiUrl: string;
+
+  @ApiPropertyOptional({
+    description: "API the endpoint speaks. Defaults to 'auto', which goes by its hostname",
+    enum: AI_PROVIDERS,
+  })
+  @IsOptional()
+  @IsIn(AI_PROVIDERS)
+  provider?: AiProvider;
 }
 
 export class TestConnectionResponseDto {

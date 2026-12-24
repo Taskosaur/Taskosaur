@@ -20,6 +20,7 @@ import {
   CreateConversationDto,
   RenameConversationDto,
   UpdateMessagesDto,
+  AI_PROVIDERS,
 } from './dto/chat.dto';
 import { SettingsService } from '../settings/settings.service';
 import { enhancePromptWithContext } from './app-guide';
@@ -60,6 +61,9 @@ interface ResponseLike {
   json(): Promise<any>;
 }
 
+/** Hosted services that never answer without a key. */
+const KEYED_PROVIDERS = new Set(['openrouter', 'openai', 'anthropic', 'google', 'cohere']);
+
 @Injectable()
 export class AiChatService {
   private readonly logger = new Logger(AiChatService.name);
@@ -69,7 +73,15 @@ export class AiChatService {
     private prisma: PrismaService,
   ) {}
 
-  private detectProvider(apiUrl: string): string {
+  /**
+   * Which API dialect to speak. The user's choice wins; 'auto', the default,
+   * goes by the hostname. This only shapes the request: where it may be sent is
+   * decided by resolveProviderEndpoint whatever is chosen here.
+   */
+  private detectProvider(apiUrl: string, chosen?: string | null): string {
+    if (chosen && chosen !== 'auto' && (AI_PROVIDERS as readonly string[]).includes(chosen)) {
+      return chosen;
+    }
     try {
       const parsedUrl = new URL(apiUrl);
       const hostname = parsedUrl.hostname;
@@ -114,8 +126,10 @@ export class AiChatService {
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
     };
+    // Self-hosted servers often run without a key, and an empty bearer token is
+    // rejected by some of them.
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
     let body: any = {
       model,
@@ -161,7 +175,6 @@ export class AiChatService {
         } else {
           url = `${apiUrl}/v1/chat/completions`;
         }
-        delete headers['Authorization'];
         if (samplingExtras) body.top_p = 0.9;
         break;
 
@@ -192,6 +205,14 @@ export class AiChatService {
         };
         break;
 
+      case 'openai-compatible':
+        // llama.cpp, vLLM, LM Studio and the like. Accept the address of the
+        // server, of its /v1 root, or of the endpoint itself.
+        if (apiUrl.endsWith('/chat/completions')) url = apiUrl;
+        else if (new URL(apiUrl).pathname === '/') url = `${apiUrl}/v1/chat/completions`;
+        else url = `${apiUrl}/chat/completions`;
+        break;
+
       default:
         url = `${apiUrl}/chat/completions`;
         break;
@@ -201,14 +222,43 @@ export class AiChatService {
   }
 
   private parseProviderResponse(provider: string, data: any): string {
-    if (provider === 'google')
-      return (data?.candidates?.[0]?.content?.parts?.[0]?.text || '') as string;
-    if (provider === 'anthropic') return (data?.content?.[0]?.text || '') as string;
+    if (provider === 'google') {
+      const parts = (data?.candidates?.[0]?.content?.parts ?? []) as Array<{
+        text?: string;
+        thought?: boolean;
+      }>;
+      return parts.find((part) => part.text && !part.thought)?.text ?? '';
+    }
+    if (provider === 'anthropic') {
+      const blocks = (data?.content ?? []) as Array<{ type?: string; text?: string }>;
+      return blocks.find((block) => block.text)?.text ?? '';
+    }
     // OpenAI-compat (also Ollama /v1/chat/completions)
     let msg: string = (data?.choices?.[0]?.message?.content || '') as string;
     if (!msg) msg = (data?.message?.content || '') as string; // Ollama native /api/chat
     if (!msg) msg = (data?.response || '') as string; // Ollama native /api/generate
     return msg;
+  }
+
+  /**
+   * Whether a reply with no answer text still shows a working model.
+   *
+   * Reasoning models (Gemma, Qwen and others) return their thinking in a field
+   * of its own, whose name depends on the server, and can use up the whole
+   * token limit before the answer starts.
+   */
+  private repliedWithReasoningOnly(data: any): boolean {
+    const choice = data?.choices?.[0];
+    const message = choice?.message ?? data?.message;
+    return Boolean(
+      message?.reasoning ||
+      message?.reasoning_content ||
+      message?.thinking ||
+      choice?.finish_reason === 'length' ||
+      data?.done_reason === 'length' ||
+      data?.stop_reason === 'max_tokens' ||
+      data?.candidates?.[0]?.finishReason === 'MAX_TOKENS',
+    );
   }
 
   // Providers disagree on error shape: OpenAI/OpenRouter use {error:{message}},
@@ -283,10 +333,11 @@ export class AiChatService {
     userId: string,
     maxTokens = this.maxTokensDefault,
   ): Promise<string> {
-    const [apiKey, model, rawApiUrl] = await Promise.all([
+    const [apiKey, model, rawApiUrl, chosenProvider] = await Promise.all([
       this.settingsService.get('ai_api_key', userId),
       this.settingsService.get('ai_model', userId),
       this.settingsService.get('ai_api_url', userId),
+      this.settingsService.get('ai_provider', userId),
     ]);
 
     if (!model) {
@@ -302,9 +353,9 @@ export class AiChatService {
     // The name decides which provider this is; the address is what gets sent to.
     const apiUrl = destination.url.replace(/\/$/, '');
     const requestBase = destination.requestUrl.replace(/\/$/, '');
-    const provider = this.detectProvider(apiUrl);
+    const provider = this.detectProvider(apiUrl, chosenProvider);
 
-    if (!apiKey && provider !== 'ollama') {
+    if (!apiKey && KEYED_PROVIDERS.has(provider)) {
       throw new BadRequestException('AI API key not configured. Please set it in settings.');
     }
 
@@ -359,7 +410,13 @@ export class AiChatService {
       );
     }
 
-    return this.parseProviderResponse(provider, responseData).trim();
+    const answer = this.parseProviderResponse(provider, responseData).trim();
+    if (!answer && this.repliedWithReasoningOnly(responseData)) {
+      throw new BadRequestException(
+        'The model finished without an answer, only reasoning. Try again, raise AI_MAX_TOKENS, or turn off thinking for this model.',
+      );
+    }
+    return answer;
   }
 
   private generateSystemPrompt(): string {
@@ -538,9 +595,10 @@ ADMIN PANEL RULES (SUPER_ADMIN ONLY):
       }
 
       // Get API settings from database
-      const [apiKey, rawApiUrl] = await Promise.all([
+      const [apiKey, rawApiUrl, chosenProvider] = await Promise.all([
         this.settingsService.get('ai_api_key', userId),
         this.settingsService.get('ai_api_url', userId),
+        this.settingsService.get('ai_provider', userId),
       ]);
 
       if (!rawApiUrl) {
@@ -552,10 +610,10 @@ ADMIN PANEL RULES (SUPER_ADMIN ONLY):
       const destination = await this.resolveProviderEndpoint(rawApiUrl);
       // Only the provider identity is needed here; callLlm re-resolves and sends.
       const apiUrl = destination.url.replace(/\/$/, '');
-      const provider = this.detectProvider(apiUrl);
+      const provider = this.detectProvider(apiUrl, chosenProvider);
 
-      // API key is optional for Ollama (localhost/private network)
-      if (!apiKey && provider !== 'ollama') {
+      // Self-hosted and unrecognized servers may not need a key
+      if (!apiKey && KEYED_PROVIDERS.has(provider)) {
         throw new BadRequestException('AI API key not configured. Please set it in settings.');
       }
 
@@ -777,10 +835,11 @@ ADMIN PANEL RULES (SUPER_ADMIN ONLY):
           error: 'AI is not enabled.',
         };
       }
-      const [apiKey, model, rawApiUrl] = await Promise.all([
+      const [apiKey, model, rawApiUrl, chosenProvider] = await Promise.all([
         this.settingsService.get('ai_api_key', userId),
         this.settingsService.get('ai_model', userId),
         this.settingsService.get('ai_api_url', userId),
+        this.settingsService.get('ai_provider', userId),
       ]);
 
       if (!rawApiUrl || !model) {
@@ -791,16 +850,8 @@ ADMIN PANEL RULES (SUPER_ADMIN ONLY):
       // The name decides which provider this is; the address is what gets sent to.
       const apiUrl = destination.url.replace(/\/$/, '');
       const requestBase = destination.requestUrl.replace(/\/$/, '');
-      const provider = this.detectProvider(apiUrl);
-      if (!apiKey && provider !== 'ollama') {
-        return {
-          description: '',
-          success: false,
-          error: 'AI API key not configured.',
-        };
-      }
-
-      if (!apiKey && provider !== 'ollama') {
+      const provider = this.detectProvider(apiUrl, chosenProvider);
+      if (!apiKey && KEYED_PROVIDERS.has(provider)) {
         return {
           description: '',
           success: false,
@@ -999,10 +1050,10 @@ Respond ONLY with the description text, nothing else.`;
       // The name decides which provider this is; the address is what gets sent to.
       const validatedUrl = destination.url.replace(/\/$/, '');
       const requestBase = destination.requestUrl.replace(/\/$/, '');
-      const provider = this.detectProvider(validatedUrl);
+      const provider = this.detectProvider(validatedUrl, testConnectionDto.provider);
 
-      // API key is required for non-Ollama providers
-      if (!apiKey && provider !== 'ollama') {
+      // Self-hosted and unrecognized servers may not need a key
+      if (!apiKey && KEYED_PROVIDERS.has(provider)) {
         return {
           success: false,
           error: 'API key is required for this provider.',
@@ -1023,7 +1074,9 @@ Respond ONLY with the description text, nothing else.`;
         apiKey,
         model,
         messages,
-        maxTokens: 50,
+        // Enough for a short answer from a model that reasons first, and small
+        // enough that a slow local one finishes inside the timeout.
+        maxTokens: 512,
         temperature: 0.1,
       });
 
@@ -1072,7 +1125,7 @@ Respond ONLY with the description text, nothing else.`;
       const data = await response.json();
       const aiMessage = this.parseProviderResponse(provider, data);
 
-      if (aiMessage) {
+      if (aiMessage || this.repliedWithReasoningOnly(data)) {
         return {
           success: true,
           message: 'Connection successful! Your AI configuration is working correctly.',

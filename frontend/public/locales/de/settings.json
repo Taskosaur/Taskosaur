@@ -62,7 +62,7 @@
     "description": "Konfiguriere deine KI-Chat-Funktionalität und API-Einstellungen",
     "api_key": "API-Key",
     "api_key_placeholder": "Gib deinen API-Key ein",
-    "optional_ollama": "(optional für Ollama)",
+    "optional_ollama": "(optional)",
     "model": "Modell",
     "model_placeholder": "z.B. deepseek/deepseek-chat-v3-0324:free",
     "api_url": "API-URL",
@@ -70,7 +70,7 @@
     "enable_chat": "KI-Chat aktivieren",
     "enable_chat_desc": "Fülle alle Felder aus, um den Chat zu aktivieren.",
     "popular_providers": "Beliebte KI-Anbieter:",
-    "footer_info": "• API-Keys werden verschlüsselt und sicher gespeichert • Verbindung nach Änderungen testen • Die URL bestimmt, welcher Anbieter verwendet wird • HTTP ist für lokale/private Netzwerkadressen zulässig",
+    "footer_info": "• API-Schlüssel werden verschlüsselt und sicher gespeichert • Verbindung nach Änderungen testen • Wählen Sie einen Anbieter, wenn die URL allein ihn nicht erkennen lässt • Adressen im eigenen Netzwerk des Servers muss der Administrator freigeben (AI_ALLOW_PRIVATE_ENDPOINTS)",
     "test_connection": "Verbindung testen",
     "testing": "Wird getestet...",
     "save_settings": "Einstellungen speichern",
@@ -82,7 +82,9 @@
     "load_failed": "KI-Einstellungen konnten nicht geladen werden",
     "enter_api_key": "Bitte gib zuerst einen API-Key ein",
     "enter_model": "Bitte gib zuerst einen Modellnamen ein",
-    "enter_url": "Bitte gib zuerst eine API-URL ein"
+    "enter_url": "Bitte gib zuerst eine API-URL ein",
+    "provider": "Anbieter",
+    "provider_auto": "Anhand der URL erkennen"
   },
   "danger_zone_section": {
     "title": "Konto löschen",

@@ -62,7 +62,7 @@
     "description": "Configure your AI chat functionality and API settings",
     "api_key": "API Key",
     "api_key_placeholder": "Enter your API key",
-    "optional_ollama": "(optional for Ollama)",
+    "optional_ollama": "(optional)",
     "model": "Model",
     "model_placeholder": "e.g., deepseek/deepseek-chat-v3-0324:free",
     "api_url": "API URL",
@@ -70,7 +70,7 @@
     "enable_chat": "Enable AI Chat",
     "enable_chat_desc": "Fill all the fields to enable chat.",
     "popular_providers": "Popular AI Providers:",
-    "footer_info": "• API keys are encrypted and stored securely • Test connection after changes • The URL determines which provider is used • HTTP is allowed for localhost/private network addresses",
+    "footer_info": "• API keys are encrypted and stored securely • Test connection after changes • Pick a provider when the URL alone does not identify it • Addresses on the server's own network must be enabled by the administrator (AI_ALLOW_PRIVATE_ENDPOINTS)",
     "test_connection": "Test Connection",
     "testing": "Testing...",
     "save_settings": "Save Settings",
@@ -82,7 +82,9 @@
     "load_failed": "Failed to load AI settings",
     "enter_api_key": "Please enter an API key first",
     "enter_model": "Please enter a model name first",
-    "enter_url": "Please enter an API URL first"
+    "enter_url": "Please enter an API URL first",
+    "provider": "Provider",
+    "provider_auto": "Detect from URL"
   },
   "danger_zone_section": {
     "title": "Delete Account",

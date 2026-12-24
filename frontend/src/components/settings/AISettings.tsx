@@ -1,14 +1,46 @@
 import { useState, useEffect } from "react";
 import { toast } from "sonner";
-import { HiSparkles, HiKey, HiLink, HiEyeSlash } from "react-icons/hi2";
+import { HiSparkles, HiKey, HiLink, HiEyeSlash, HiServerStack } from "react-icons/hi2";
 import { settingsApi, Setting } from "@/utils/api/settingsApi";
 import api from "@/lib/api";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import ActionButton from "../common/ActionButton";
 import { HiCog, HiEye } from "react-icons/hi";
 import { useTranslation } from "react-i18next";
+
+const PROVIDERS = [
+  { value: "openai-compatible", label: "OpenAI-compatible (llama.cpp, vLLM, LM Studio)" },
+  { value: "ollama", label: "Ollama" },
+  { value: "openrouter", label: "OpenRouter" },
+  { value: "openai", label: "OpenAI" },
+  { value: "anthropic", label: "Anthropic" },
+  { value: "google", label: "Google" },
+  { value: "cohere", label: "Cohere" },
+];
+
+// Hosted services that never answer without a key. Anything else may be a
+// server of the user's own, where a key is optional.
+const KEYED_PROVIDERS = ["openrouter", "openai", "anthropic", "google", "cohere"];
+const KEYED_HOSTS = [
+  "openrouter.ai",
+  "api.openai.com",
+  "api.anthropic.com",
+  "generativelanguage.googleapis.com",
+  "api.cohere.com",
+];
+
+const needsApiKey = (provider: string, url: string): boolean => {
+  if (provider !== "auto") return KEYED_PROVIDERS.includes(provider);
+  try {
+    const hostname = new URL(url).hostname.toLowerCase();
+    return KEYED_HOSTS.some((host) => hostname === host || hostname.endsWith(`.${host}`));
+  } catch {
+    return true;
+  }
+};
 
 interface AISettingsModalProps {
   isOpen: boolean;
@@ -21,6 +53,7 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
   const [apiUrl, setApiUrl] = useState("");
+  const [provider, setProvider] = useState("auto");
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState<{
@@ -78,6 +111,9 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
           case "ai_model":
             setModel(setting.value || "deepseek/deepseek-chat-v3-0324:free");
             break;
+          case "ai_provider":
+            setProvider(setting.value || "auto");
+            break;
           case "ai_api_url":
             setApiUrl(setting.value || "https://openrouter.ai/api/v1");
             break;
@@ -126,6 +162,13 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
           category: "ai",
           isEncrypted: false,
         },
+        {
+          key: "ai_provider",
+          value: provider,
+          description: "API the endpoint speaks",
+          category: "ai",
+          isEncrypted: false,
+        },
       ]);
 
       localStorage.setItem("aiEnabled", isEnabled.toString());
@@ -135,8 +178,10 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
         })
       );
 
-      setMessage({ type: "success", text: t("ai_section.save_success") });
       toast.success(t("ai_section.save_success"));
+      // The chat icon appears in the header behind this dialog, which swallows
+      // the click meant for it, so leaving it open makes the icon look broken.
+      handleClose();
     } catch (error) {
       console.error("Failed to save settings:", error);
       setMessage({ type: "error", text: t("ai_section.save_failed") });
@@ -146,26 +191,10 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
     }
   };
 
-  // Check if URL is localhost or private network (Ollama)
-  const isLocalOrPrivateUrl = (url: string): boolean => {
-    try {
-      const parsedUrl = new URL(url);
-      const hostname = parsedUrl.hostname.toLowerCase();
-      // Check for localhost
-      if (["localhost", "127.0.0.1", "::1"].includes(hostname)) return true;
-      // Check for private IPv4 ranges
-      const privateIPv4Pattern =
-        /^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})$/;
-      return privateIPv4Pattern.test(hostname);
-    } catch {
-      return false;
-    }
-  };
+  const isKeyRequired = needsApiKey(provider, apiUrl);
 
   const testConnection = async () => {
-    // API key is optional for localhost/private network (Ollama)
-    const isLocalNetwork = isLocalOrPrivateUrl(apiUrl);
-    if (!apiKey && !isLocalNetwork) {
+    if (!apiKey && isKeyRequired) {
       setMessage({ type: "error", text: t("ai_section.enter_api_key") });
       return;
     }
@@ -189,6 +218,7 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
         apiKey,
         model,
         apiUrl,
+        provider,
       });
 
       if (response.data.success) {
@@ -221,9 +251,8 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
     onClose();
   };
 
-  // Form is valid if model and URL are set, and either API key is set or it's a local/private URL
   const isFormValid = isEnabled
-    ? (apiKey.trim().length > 0 || isLocalOrPrivateUrl(apiUrl)) &&
+    ? (apiKey.trim().length > 0 || !isKeyRequired) &&
       model.trim().length > 0 &&
       apiUrl.trim().length > 0
     : true;
@@ -247,6 +276,34 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
 
         <div className="space-y-2">
           {/* Configuration Fields - Always visible */}
+          {/* Provider */}
+          <div className="space-y-1">
+            <Label
+              htmlFor="ai-provider"
+              className="projects-form-label text-sm"
+              style={{ fontSize: "14px" }}
+            >
+              <HiServerStack
+                className="projects-form-label-icon"
+                style={{ color: "hsl(var(--primary))" }}
+              />
+              {t("ai_section.provider")}
+            </Label>
+            <Select value={provider} onValueChange={setProvider} disabled={isLoading || isSaving}>
+              <SelectTrigger id="ai-provider" className="projects-form-input border-none w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="bg-[var(--card)] border-[var(--border)]">
+                <SelectItem value="auto">{t("ai_section.provider_auto")}</SelectItem>
+                {PROVIDERS.map(({ value, label }) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
           {/* API Key */}
           <div className="space-y-2">
             <Label
@@ -259,10 +316,10 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
                 style={{ color: "hsl(var(--primary))" }}
               />
               {t("ai_section.api_key")}{" "}
-              {!isLocalOrPrivateUrl(apiUrl) && (
+              {isKeyRequired && (
                 <span className="projects-form-label-required">*</span>
               )}
-              {isLocalOrPrivateUrl(apiUrl) && (
+              {!isKeyRequired && (
                 <span className="text-xs text-muted-foreground">
                   {t("ai_section.optional_ollama")}
                 </span>
@@ -401,7 +458,7 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
                   disabled={
                     isLoading ||
                     isSaving ||
-                    (!apiKey.trim() && !isLocalOrPrivateUrl(apiUrl)) ||
+                    (!apiKey.trim() && isKeyRequired) ||
                     !model.trim() ||
                     !apiUrl.trim()
                   }
@@ -449,8 +506,12 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
                 • <strong>Ollama (Self-hosted):</strong> http://localhost:11434 (Local models like
                 llama3, mistral, codellama)
               </li>
+              <li>
+                • <strong>OpenAI-compatible (Self-hosted):</strong> http://192.168.1.10:8080/v1
+                (llama.cpp, vLLM, LM Studio)
+              </li>
             </ul>
-            <p className="text-xs" style={{ fontSize: "13px" }}>
+            <p className="text-xs mt-2" style={{ fontSize: "13px" }}>
               {t("ai_section.footer_info")}
             </p>
           </div>
@@ -472,7 +533,7 @@ export default function AISettingsModal({ isOpen, onClose }: AISettingsModalProp
               disabled={
                 isLoading ||
                 isSaving ||
-                (!apiKey.trim() && !isLocalOrPrivateUrl(apiUrl)) ||
+                (!apiKey.trim() && isKeyRequired) ||
                 !model.trim() ||
                 !apiUrl.trim()
               }

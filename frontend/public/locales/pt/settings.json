@@ -53,14 +53,16 @@
     "title": "Idioma e Região",
     "description": "Selecione seu idioma de preferência para a interface do aplicativo.",
     "display_language": "Idioma de Exibição",
-    "select_placeholder": "Selecione um idioma"
+    "select_placeholder": "Selecione um idioma",
+    "update_failed": "Falha ao atualizar o idioma",
+    "update_success": "Idioma atualizado com sucesso"
   },
   "ai_section": {
     "title": "Configurações do Assistente de IA",
     "description": "Configure sua funcionalidade de chat de IA e configurações de API",
     "api_key": "Chave da API",
     "api_key_placeholder": "Digite sua chave da API",
-    "optional_ollama": "(opcional para Ollama)",
+    "optional_ollama": "(opcional)",
     "model": "Modelo",
     "model_placeholder": "ex: deepseek/deepseek-chat-v3-0324:free",
     "api_url": "URL da API",
@@ -68,7 +70,7 @@
     "enable_chat": "Habilitar Chat de IA",
     "enable_chat_desc": "Preencha todos os campos para habilitar o chat.",
     "popular_providers": "Provedores de IA populares:",
-    "footer_info": "• As chaves da API são criptografadas e armazenadas com segurança • Teste a conexão após as alterações • A URL determina qual provedor é usado • HTTP é permitido para endereços localhost/rede privada",
+    "footer_info": "• As chaves de API são criptografadas e armazenadas com segurança • Teste a conexão após as alterações • Escolha um provedor quando a URL não bastar para identificá-lo • Endereços na rede do próprio servidor precisam ser habilitados pelo administrador (AI_ALLOW_PRIVATE_ENDPOINTS)",
     "test_connection": "Testar Conexão",
     "testing": "Testando...",
     "save_settings": "Salvar Configurações",
@@ -80,7 +82,9 @@
     "load_failed": "Falha ao carregar configurações de IA",
     "enter_api_key": "Digite uma chave da API primeiro",
     "enter_model": "Digite um nome de modelo primeiro",
-    "enter_url": "Digite uma URL de API primeiro"
+    "enter_url": "Digite uma URL de API primeiro",
+    "provider": "Provedor",
+    "provider_auto": "Detectar pela URL"
   },
   "danger_zone_section": {
     "title": "Excluir Conta",

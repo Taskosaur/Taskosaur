@@ -53,14 +53,16 @@
     "title": "Idioma y Región",
     "description": "Selecciona tu idioma preferido para la interfaz de la aplicación.",
     "display_language": "Idioma de Visualización",
-    "select_placeholder": "Selecciona un idioma"
+    "select_placeholder": "Selecciona un idioma",
+    "update_failed": "No se pudo actualizar el idioma",
+    "update_success": "Idioma actualizado correctamente"
   },
   "ai_section": {
     "title": "Configuración del Asistente de IA",
     "description": "Configura la funcionalidad de chat de IA y los ajustes de la API",
     "api_key": "Clave API",
     "api_key_placeholder": "Introduce tu clave API",
-    "optional_ollama": "(opcional para Ollama)",
+    "optional_ollama": "(opcional)",
     "model": "Modelo",
     "model_placeholder": "ej., deepseek/deepseek-chat-v3-0324:free",
     "api_url": "URL de la API",
@@ -68,7 +70,7 @@
     "enable_chat": "Activar Chat de IA",
     "enable_chat_desc": "Rellena todos los campos para activar el chat.",
     "popular_providers": "Proveedores de IA Populares:",
-    "footer_info": "• Las claves API se cifran y almacenan de forma segura • Prueba la conexión después de los cambios • La URL determina qué proveedor se utiliza • Se permite HTTP para direcciones de red local/privada",
+    "footer_info": "• Las claves API se cifran y se guardan de forma segura • Pruebe la conexión después de los cambios • Elija un proveedor cuando la URL no baste para identificarlo • El administrador debe habilitar las direcciones de la red del propio servidor (AI_ALLOW_PRIVATE_ENDPOINTS)",
     "test_connection": "Probar Conexión",
     "testing": "Probando...",
     "save_settings": "Guardar Configuración",
@@ -80,7 +82,9 @@
     "load_failed": "Error al cargar la configuración de IA",
     "enter_api_key": "Por favor, introduce primero una clave API",
     "enter_model": "Por favor, introduce primero un nombre de modelo",
-    "enter_url": "Por favor, introduce primero una URL de API"
+    "enter_url": "Por favor, introduce primero una URL de API",
+    "provider": "Proveedor",
+    "provider_auto": "Detectar según la URL"
   },
   "danger_zone_section": {
     "title": "Eliminar Cuenta",

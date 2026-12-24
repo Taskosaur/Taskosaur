@@ -53,14 +53,16 @@
     "title": "Langue et région",
     "description": "Sélectionnez votre langue préférée pour l'interface de l'application.",
     "display_language": "Langue d'affichage",
-    "select_placeholder": "Sélectionnez une langue"
+    "select_placeholder": "Sélectionnez une langue",
+    "update_failed": "Échec de la mise à jour de la langue",
+    "update_success": "Langue mise à jour"
   },
   "ai_section": {
     "title": "Paramètres de l'assistant IA",
     "description": "Configurez votre fonctionnalité de chat IA et les paramètres de l'API",
     "api_key": "Clé API",
     "api_key_placeholder": "Entrez votre clé API",
-    "optional_ollama": "(facultatif pour Ollama)",
+    "optional_ollama": "(facultatif)",
     "model": "Modèle",
     "model_placeholder": "ex: deepseek/deepseek-chat-v3-0324:free",
     "api_url": "URL de l'API",
@@ -68,7 +70,7 @@
     "enable_chat": "Activer le chat IA",
     "enable_chat_desc": "Remplissez tous les champs pour activer le chat.",
     "popular_providers": "Fournisseurs d'IA populaires :",
-    "footer_info": "• Les clés API sont chiffrées et stockées de manière sécurisée • Testez la connexion après les modifications • L'URL détermine le fournisseur utilisé • HTTP est autorisé pour les adresses localhost/réseau privé",
+    "footer_info": "• Les clés API sont chiffrées et stockées en toute sécurité • Testez la connexion après les modifications • Choisissez un fournisseur lorsque l'URL ne suffit pas à l'identifier • Les adresses du réseau du serveur doivent être autorisées par l'administrateur (AI_ALLOW_PRIVATE_ENDPOINTS)",
     "test_connection": "Tester la connexion",
     "testing": "Test en cours...",
     "save_settings": "Enregistrer les paramètres",
@@ -80,7 +82,9 @@
     "load_failed": "Échec du chargement des paramètres IA",
     "enter_api_key": "Veuillez d'abord entrer une clé API",
     "enter_model": "Veuillez d'abord entrer un nom de modèle",
-    "enter_url": "Veuillez d'abord entrer une URL d'API"
+    "enter_url": "Veuillez d'abord entrer une URL d'API",
+    "provider": "Fournisseur",
+    "provider_auto": "Détecter d'après l'URL"
   },
   "danger_zone_section": {
     "title": "Supprimer le compte",
