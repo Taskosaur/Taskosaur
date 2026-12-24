@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { assertMailHostAllowed } from '../../../common/safe-mail-host';
 import { CryptoService } from '../../../common/crypto.service';
 import {
   CreateInboxDto,
@@ -189,6 +190,9 @@ export class ProjectInboxService {
         );
       }
     }
+
+    await assertMailHostAllowed(data.imapHost, data.imapPort ?? 993, 'imap');
+    await assertMailHostAllowed(data.smtpHost, data.smtpPort ?? 587, 'smtp');
 
     // Encrypt sensitive data
     const encryptedData: any = {

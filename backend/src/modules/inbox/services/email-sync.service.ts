@@ -1,5 +1,7 @@
 import { Injectable, Logger, NotFoundException, Inject, forwardRef } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { describeMailError, resolveMailTarget } from '../../../common/safe-mail-host';
+import { buildSmtpOptions } from './smtp-options';
 import { CryptoService } from '../../../common/crypto.service';
 import {
   EmailAccount,
@@ -123,7 +125,7 @@ export class EmailSyncService {
           where: { id: account.id },
           data: {
             lastSyncAt: now,
-            lastSyncError: error.message,
+            lastSyncError: describeMailError(error),
           },
         });
       }
@@ -211,9 +213,12 @@ export class EmailSyncService {
       }
       const password = this.crypto.decrypt(account.imapPassword);
 
+      const target = await resolveMailTarget(account.imapHost, account.imapPort || 993, 'imap');
+      const servername = account.imapServername || target.servername;
+
       client = new ImapFlow({
-        host: account.imapHost!,
-        port: account.imapPort || 993,
+        host: target.host,
+        port: target.port,
         secure: account.imapUseSsl !== false,
         auth: {
           user: account.imapUsername!,
@@ -222,13 +227,13 @@ export class EmailSyncService {
         logger: false,
 
         /** ✅ SNI hostname for TLS validation (required for IP-based connections) */
-        ...(account.imapServername && { servername: account.imapServername }),
+        ...(servername && { servername }),
 
         /** ✅ TLS/SSL Configuration */
         tls: {
           rejectUnauthorized: account.imapTlsRejectUnauth !== false,
           minVersion: (account.imapTlsMinVersion as any) || 'TLSv1.2',
-          ...(account.imapServername && { servername: account.imapServername }),
+          ...(servername && { servername }),
         },
 
         /** ✅ Timeout safety */
@@ -1239,25 +1244,7 @@ export class EmailSyncService {
       }
       const password = this.crypto.decrypt(inbox.emailAccount.smtpPassword);
 
-      type SecureVersion = 'TLSv1' | 'TLSv1.1' | 'TLSv1.2' | 'TLSv1.3';
-
-      const transportOptions: SMTPTransport.Options = {
-        host: inbox.emailAccount.smtpHost!,
-        port: inbox.emailAccount.smtpPort!,
-        secure: inbox.emailAccount.smtpPort === 465,
-        requireTLS: inbox.emailAccount.smtpRequireTls === true, // Force STARTTLS upgrade
-        auth: {
-          user: inbox.emailAccount.smtpUsername!,
-          pass: password,
-        },
-        tls: {
-          rejectUnauthorized: inbox.emailAccount.smtpTlsRejectUnauth !== false,
-          minVersion: (inbox.emailAccount.smtpTlsMinVersion || 'TLSv1.2') as SecureVersion,
-          ...(inbox.emailAccount.smtpServername && {
-            servername: inbox.emailAccount.smtpServername,
-          }),
-        },
-      };
+      const transportOptions = await buildSmtpOptions(inbox.emailAccount, password);
 
       const transporter: Transporter<SMTPTransport.SentMessageInfo> =
         nodemailer.createTransport(transportOptions);
@@ -1320,15 +1307,23 @@ export class EmailSyncService {
 
       const password = this.crypto.decrypt(account.imapPassword);
 
+      const target = await resolveMailTarget(account.imapHost, account.imapPort || 993, 'imap');
+      const servername = account.imapServername || target.servername;
+
       client = new ImapFlow({
-        host: account.imapHost!,
-        port: account.imapPort || 993,
+        host: target.host,
+        port: target.port,
         secure: account.imapUseSsl !== false,
         auth: {
           user: account.imapUsername!,
           pass: password,
         },
         logger: false,
+        ...(servername && { servername }),
+        tls: {
+          rejectUnauthorized: account.imapTlsRejectUnauth !== false,
+          minVersion: (account.imapTlsMinVersion as any) || 'TLSv1.2',
+        },
         socketTimeout: 15000, // Reduced from 30s to 15s
         greetingTimeout: 15000,
         connectionTimeout: 15000,

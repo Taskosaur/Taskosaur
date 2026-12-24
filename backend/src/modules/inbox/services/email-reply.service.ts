@@ -1,5 +1,7 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { describeMailError, resolveMailTarget } from '../../../common/safe-mail-host';
+import { buildSmtpOptions } from './smtp-options';
 import { CryptoService } from '../../../common/crypto.service';
 import { EmailAccount } from '@prisma/client';
 import * as nodemailer from 'nodemailer';
@@ -92,7 +94,7 @@ export class EmailReplyService {
     try {
       this.logger.log(`Sending comment ${commentId} as email reply`);
 
-      const transporter = this.getTransporter(account);
+      const transporter = await this.createTransporter(account);
       const emailMessageId = this.generateMessageId();
       const htmlContent = sanitizeHtml(convertMarkdownToHtml(comment.content));
 
@@ -194,7 +196,7 @@ export class EmailReplyService {
       throw new Error('No email account configured for this project inbox');
     }
 
-    const transporter = this.getTransporter(account);
+    const transporter = await this.createTransporter(account);
     const emailMessageId = this.generateMessageId();
 
     const htmlContent: string = sanitizeHtml(convertMarkdownToHtml(comment.content));
@@ -274,42 +276,14 @@ export class EmailReplyService {
     };
   }
 
-  private getTransporter(account: EmailAccount) {
-    return this.createBasicTransporter(account);
-  }
-
-  private createBasicTransporter(
+  private async createTransporter(
     account: EmailAccount,
-  ): Transporter<SMTPTransport.SentMessageInfo> {
-    try {
-      if (!account.smtpPassword) {
-        throw new Error('SMTP password is required');
-      }
-      const smtpPassword = this.crypto.decrypt(account.smtpPassword);
-
-      type SecureVersion = 'TLSv1' | 'TLSv1.1' | 'TLSv1.2' | 'TLSv1.3';
-
-      const transportOptions: SMTPTransport.Options = {
-        host: account.smtpHost!,
-        port: account.smtpPort!,
-        secure: account.smtpPort === 465,
-        requireTLS: account.smtpRequireTls === true, // Force STARTTLS upgrade
-        auth: {
-          user: account.smtpUsername!,
-          pass: smtpPassword,
-        },
-        tls: {
-          rejectUnauthorized: account.smtpTlsRejectUnauth !== false,
-          minVersion: (account.smtpTlsMinVersion || 'TLSv1.2') as SecureVersion,
-          ...(account.smtpServername && { servername: account.smtpServername }),
-        },
-      };
-
-      return nodemailer.createTransport(transportOptions);
-    } catch (error) {
-      this.logger.error(`Failed to create basic transporter:`, error.message);
-      throw new Error(`SMTP authentication failed: ${error.message}`);
+  ): Promise<Transporter<SMTPTransport.SentMessageInfo>> {
+    if (!account.smtpPassword) {
+      throw new BadRequestException('SMTP password is required');
     }
+    const password = this.crypto.decrypt(account.smtpPassword);
+    return nodemailer.createTransport(await buildSmtpOptions(account, password));
   }
 
   private formatSenderAddress(author: any, account: EmailAccount): string {
@@ -358,7 +332,7 @@ export class EmailReplyService {
     }
 
     try {
-      const transporter = this.getTransporter(account);
+      const transporter = await this.createTransporter(account);
 
       const mailOptions = {
         from: `${message.projectInbox.name} <${account.emailAddress}>`,
@@ -393,14 +367,14 @@ export class EmailReplyService {
     };
 
     try {
-      const transporter = this.getTransporter(account);
+      const transporter = await this.createTransporter(account);
       await transporter.verify();
 
       results.smtp = { success: true, message: 'SMTP connection successful' };
       this.logger.log(`SMTP test passed for ${account.emailAddress}`);
     } catch (error) {
       this.logger.error(`SMTP test failed for ${account.emailAddress}:`, error.message);
-      results.smtp = { success: false, message: `SMTP: ${error.message}` };
+      results.smtp = { success: false, message: `SMTP: ${describeMailError(error)}` };
     }
 
     try {
@@ -412,9 +386,13 @@ export class EmailReplyService {
 
       type TLSMinVersion = 'TLSv1' | 'TLSv1.1' | 'TLSv1.2' | 'TLSv1.3';
 
+      const target = await resolveMailTarget(account.imapHost, account.imapPort || 993, 'imap');
+      const servername = account.imapServername || target.servername;
+
       const imapOptions: ImapFlowOptions = {
-        host: account.imapHost!,
-        port: account.imapPort || 993,
+        host: target.host,
+        port: target.port,
+        ...(servername && { servername }),
         secure: account.imapUseSsl !== false,
         auth: {
           user: account.imapUsername!,
@@ -442,7 +420,7 @@ export class EmailReplyService {
       this.logger.log(`IMAP test passed for ${account.emailAddress}`);
     } catch (error) {
       this.logger.error(`IMAP test failed for ${account.emailAddress}:`, error.message);
-      results.imap = { success: false, message: `IMAP: ${error.message}` };
+      results.imap = { success: false, message: `IMAP: ${describeMailError(error)}` };
     }
 
     const allSuccess = results.smtp.success && results.imap.success;

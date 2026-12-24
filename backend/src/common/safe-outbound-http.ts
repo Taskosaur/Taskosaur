@@ -84,16 +84,42 @@ export function isPrivateIp(ip: string): boolean {
     );
   }
   if (net.isIPv6(ip)) {
-    const normalized = ip.toLowerCase().split('%')[0];
-    if (normalized === '::1' || normalized === '::') return true;
-    const ipv4Match = normalized.match(/^::(?:ffff:)?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-    if (ipv4Match) return isPrivateIp(ipv4Match[1]);
-    const firstGroup = parseInt(normalized.split(':')[0] || '0', 16);
-    if ((firstGroup & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
-    if ((firstGroup & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-    return false;
+    const groups = expandIpv6(ip);
+    const embeddedV4 = (high: number, low: number) =>
+      isPrivateIp([high >> 8, high & 0xff, low >> 8, low & 0xff].join('.'));
+
+    // Forms that carry an IPv4 address are judged by the address they carry:
+    // mapped (::ffff:0:0/96), NAT64 (64:ff9b::/96) and 6to4 (2002::/16).
+    if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+      return embeddedV4(groups[6], groups[7]);
+    }
+    if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
+      return embeddedV4(groups[6], groups[7]);
+    }
+    if (groups[0] === 0x2002) return embeddedV4(groups[1], groups[2]);
+
+    // Everything routable on the public internet is inside 2000::/3, apart from
+    // the documentation and Teredo ranges.
+    if ((groups[0] & 0xe000) !== 0x2000) return true;
+    return groups[0] === 0x2001 && (groups[1] === 0xdb8 || groups[1] === 0);
   }
   return true;
+}
+
+/** The eight 16-bit groups of a valid IPv6 address, however it was abbreviated. */
+function expandIpv6(ip: string): number[] {
+  let address = ip.toLowerCase().split('%')[0];
+  const dotted = address.match(/^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(2).map(Number);
+    address = `${dotted[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const [head, tail] = address.split('::');
+  const parse = (part?: string) => (part ? part.split(':').map((g) => parseInt(g, 16)) : []);
+  const left = parse(head);
+  const right = parse(tail);
+  const fill = tail === undefined ? 0 : 8 - left.length - right.length;
+  return [...left, ...new Array<number>(fill).fill(0), ...right];
 }
 
 export interface SafeDestinationOptions {
