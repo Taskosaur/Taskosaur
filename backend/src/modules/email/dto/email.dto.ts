@@ -1,4 +1,13 @@
-import { IsEmail, IsString, IsOptional, IsEnum, IsArray, IsObject } from 'class-validator';
+import {
+  ArrayMaxSize,
+  ArrayNotEmpty,
+  IsEmail,
+  IsString,
+  IsOptional,
+  IsEnum,
+  IsArray,
+  IsObject,
+} from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export enum EmailTemplate {
@@ -66,6 +75,8 @@ export class SendEmailDto {
 export class BulkEmailDto {
   @ApiProperty({ description: 'Recipient email addresses', type: [String] })
   @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(100)
   @IsEmail({}, { each: true })
   recipients: string[];
 

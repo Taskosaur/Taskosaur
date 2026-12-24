@@ -3,10 +3,14 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBody, ApiBearerAuth } from '@nes
 import { EmailService } from './email.service';
 import { SendEmailDto, BulkEmailDto } from './dto/email.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from 'src/common/decorator/roles.decorator';
+import { Role } from '@prisma/client';
 
 @ApiTags('Email')
 @ApiBearerAuth('JWT-auth')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(Role.SUPER_ADMIN)
 @Controller('email')
 export class EmailController {
   constructor(private readonly emailService: EmailService) {}
