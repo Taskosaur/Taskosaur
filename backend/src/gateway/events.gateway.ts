@@ -10,12 +10,15 @@ import {
 import { Server, Socket } from 'socket.io';
 import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { PrismaService } from '../prisma/prisma.service';
+import { AccessControlService } from '../common/access-control.utils';
 
 interface AuthenticatedSocket extends Socket {
   userId?: string;
   organizationId?: string;
   workspaceId?: string;
   projectId?: string;
+  presenceRooms?: string[];
 }
 
 @WebSocketGateway({
@@ -33,7 +36,11 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private connectedUsers = new Map<string, string[]>(); // userId -> socketIds[]
   private userLastSeen = new Map<string, string>();
 
-  constructor(private jwtService: JwtService) {}
+  constructor(
+    private jwtService: JwtService,
+    private prisma: PrismaService,
+    private accessControl: AccessControlService,
+  ) {}
 
   afterInit() {
     this.logger.log('EventsGateway initialized on /events namespace');
@@ -76,6 +83,15 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       // Join user to their personal room
       await client.join(`user:${client.userId}`);
 
+      // Presence is shared with the people this user shares an organization
+      // with, and nobody else. Each socket sits in one room per organization.
+      const memberships = await this.prisma.organizationMember.findMany({
+        where: { userId: client.userId },
+        select: { organizationId: true },
+      });
+      client.presenceRooms = memberships.map((m) => `presence:${m.organizationId}`);
+      await client.join(client.presenceRooms);
+
       // Emit connection confirmation
       client.emit('connected', {
         userId: client.userId,
@@ -84,8 +100,8 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       });
 
       // Broadcast user:online event if this is their first connection
-      if (wasOffline) {
-        this.server.emit('user:online', {
+      if (wasOffline && client.presenceRooms.length > 0) {
+        this.server.to(client.presenceRooms).emit('user:online', {
           userId: client.userId,
           isOnline: true,
           timestamp: new Date().toISOString(),
@@ -112,11 +128,13 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
           this.userLastSeen.set(client.userId, lastSeen);
 
           // Broadcast user:offline event when user has no more connections
-          this.server.emit('user:offline', {
-            userId: client.userId,
-            isOnline: false,
-            lastSeen,
-          });
+          if (client.presenceRooms?.length) {
+            this.server.to(client.presenceRooms).emit('user:offline', {
+              userId: client.userId,
+              isOnline: false,
+              lastSeen,
+            });
+          }
         } else {
           this.connectedUsers.set(client.userId, updatedSockets);
         }
@@ -151,6 +169,13 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
   }
 
+  // A room carries the events of the scope it is named after, so joining one is
+  // reading that scope. Every join handler checks the caller's access first.
+  private requireUser(client: AuthenticatedSocket): string {
+    if (!client.userId) throw new Error('Authentication required');
+    return client.userId;
+  }
+
   // Join organization room
   @SubscribeMessage('join:organization')
   async joinOrganization(
@@ -163,6 +188,7 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         return;
       }
 
+      await this.accessControl.getOrgAccess(data.organizationId, this.requireUser(client));
       client.organizationId = data.organizationId;
       await client.join(`org:${data.organizationId}`);
       client.emit('joined:organization', { organizationId: data.organizationId });
@@ -185,6 +211,7 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         return;
       }
 
+      await this.accessControl.getWorkspaceAccess(data.workspaceId, this.requireUser(client));
       client.workspaceId = data.workspaceId;
       await client.join(`workspace:${data.workspaceId}`);
       client.emit('joined:workspace', { workspaceId: data.workspaceId });
@@ -207,6 +234,7 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         return;
       }
 
+      await this.accessControl.getProjectAccess(data.projectId, this.requireUser(client));
       client.projectId = data.projectId;
       await client.join(`project:${data.projectId}`);
       client.emit('joined:project', { projectId: data.projectId });
@@ -229,7 +257,12 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         return;
       }
 
-      await client.join(`task:${data.taskId}`);
+      const { task } = await this.accessControl.getTaskAccess(
+        data.taskId,
+        this.requireUser(client),
+      );
+      if (!task) throw new Error('Task not found');
+      await client.join(`task:${task.id}`);
       client.emit('joined:task', { taskId: data.taskId });
       this.logger.log(`User ${client.userId} joined task ${data.taskId}`);
     } catch (error) {

@@ -5,7 +5,7 @@ import {
   ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
-import { Role, Task } from '@prisma/client';
+import { Prisma, Role, Task } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 
 export interface AccessResult {
@@ -319,22 +319,10 @@ export class AccessControlService {
       };
     }
 
-    if (!wsMember && !orgMember) {
-      throw new ForbiddenException('Not a member of this project');
-    }
-
-    const effectiveRole = wsMember?.role || orgMember?.role || Role.VIEWER;
-    const isElevated = effectiveRole === Role.MANAGER || effectiveRole === Role.OWNER;
-
-    return {
-      isElevated,
-      role: effectiveRole,
-      canChange: isElevated,
-      userId,
-      scopeId: projectId,
-      scopeType: 'PROJECT',
-      isSuperAdmin: false,
-    };
+    // What is left is a PRIVATE project, or an INTERNAL one seen from outside its
+    // workspace. Belonging to the organization or workspace around it is not
+    // enough: the list queries hide it from this user, and so does this.
+    throw new ForbiddenException('Not a member of this project');
   }
 
   /**
@@ -441,49 +429,43 @@ export class AccessControlService {
       select: { role: true },
     });
 
-    // Check if user is assignee or reporter
+    // Someone named on the task can work on it without joining the project. That
+    // covers its author too, for as long as they still belong to the organization.
     const isAssignee = assignees.some((a) => a.userId === userId);
     const isReporter = reporters.some((a) => a.userId === userId);
+    const isAuthor = task.createdBy === userId && !!(orgMember || wsMember);
+    const isInvolved = isAssignee || isReporter || isAuthor;
 
-    if (!projectMember && !wsMember && !orgMember && !isAssignee && !isReporter) {
-      // If project is PUBLIC, we still allow read-only access (VIEWER)
-      if (project.visibility === 'PUBLIC') {
-        return {
-          isElevated: false,
-          role: Role.VIEWER,
-          canChange: false,
-          userId,
-          scopeId: taskId,
-          scopeType: 'TASK',
-          isSuperAdmin: false,
-          task,
-        };
-      }
-      throw new ForbiddenException("Not a member of this task's project");
-    }
-
-    const effectiveRole = projectMember?.role || wsMember?.role || orgMember?.role || Role.VIEWER;
-
-    // Allow changes if user is MANAGER/OWNER, or creator, or assignee, or reporter — not if archived
-    const canChange =
-      !org?.archive &&
-      (effectiveRole === Role.MANAGER ||
-        effectiveRole === Role.OWNER ||
-        effectiveRole === Role.MEMBER ||
-        task.createdBy === userId ||
-        isAssignee ||
-        isReporter);
-
-    return {
-      isElevated: effectiveRole === Role.MANAGER || effectiveRole === Role.OWNER,
-      role: effectiveRole,
-      canChange,
+    const grant = (role: Role, canChange: boolean): AccessResult => ({
+      isElevated: role === Role.MANAGER || role === Role.OWNER,
+      role,
+      canChange: canChange && !org?.archive,
       userId,
       scopeId: taskId,
       scopeType: 'TASK',
       isSuperAdmin: false,
       task,
-    };
+    });
+
+    if (projectMember) {
+      return grant(projectMember.role, projectMember.role !== Role.VIEWER || isInvolved);
+    }
+
+    // From here on the user is not a member of the project, so what they may see
+    // follows the project's visibility, the same way it does in the list queries:
+    // INTERNAL is readable from the workspace, PUBLIC by anyone signed in, and
+    // PRIVATE by nobody else. Organization membership alone never opens it.
+    const readableRole =
+      project.visibility === 'INTERNAL' && wsMember
+        ? wsMember.role
+        : project.visibility === 'PUBLIC'
+          ? Role.VIEWER
+          : null;
+
+    if (!readableRole && !isInvolved) {
+      throw new ForbiddenException("Not a member of this task's project");
+    }
+    return grant(readableRole ?? wsMember?.role ?? orgMember?.role ?? Role.VIEWER, isInvolved);
   }
 
   /**
@@ -616,22 +598,10 @@ export class AccessControlService {
       };
     }
 
-    if (!wsMember && !orgMember) {
-      throw new ForbiddenException('Not a member of this project');
-    }
-
-    const effectiveRole = wsMember?.role || orgMember?.role || Role.VIEWER;
-    const isElevated = effectiveRole === Role.MANAGER || effectiveRole === Role.OWNER;
-
-    return {
-      isElevated,
-      role: effectiveRole,
-      canChange: isElevated && !org?.archive,
-      userId,
-      scopeId: slug,
-      scopeType: 'PROJECT',
-      isSuperAdmin: false,
-    };
+    // What is left is a PRIVATE project, or an INTERNAL one seen from outside its
+    // workspace. Belonging to the organization or workspace around it is not
+    // enough: the list queries hide it from this user, and so does this.
+    throw new ForbiddenException('Not a member of this project');
   }
 
   /**
@@ -665,6 +635,31 @@ export class AccessControlService {
         },
       },
     ];
+  }
+
+  /**
+   * The tasks a bulk operation may even consider for this user. Each one is still
+   * checked on its own before it is changed; this only keeps a request for "all"
+   * tasks from walking, and then naming, tasks that belong to other tenants.
+   */
+  async getReachableTaskFilter(userId: string): Promise<Prisma.TaskWhereInput> {
+    if (await this.checkSuperAdmin(userId)) return {};
+    const elevated = { some: { userId, role: { in: [Role.MANAGER, Role.OWNER] } } };
+    return {
+      OR: [
+        { project: { workspace: { organization: { ownerId: userId } } } },
+        { project: { workspace: { organization: { members: elevated } } } },
+        { project: { workspace: { members: elevated } } },
+        { project: { members: { some: { userId } } } },
+        { project: { visibility: 'INTERNAL', workspace: { members: { some: { userId } } } } },
+        { assignees: { some: { userId } } },
+        { reporters: { some: { userId } } },
+        {
+          createdBy: userId,
+          project: { workspace: { organization: { members: { some: { userId } } } } },
+        },
+      ],
+    };
   }
 
   /**

@@ -630,7 +630,7 @@ describe('TasksController (e2e)', () => {
           parentTaskId: 'all',
           sprintId: sprintId,
           sortBy: 'listRank',
-          sortOrder: 'asc'
+          sortOrder: 'asc',
         })
         .set('Authorization', `Bearer ${accessToken}`)
         .expect(HttpStatus.OK)
@@ -640,9 +640,11 @@ describe('TasksController (e2e)', () => {
           // Should include both the main task and the subtask
           const taskIds = res.body.data.map((t: any) => t.id);
           expect(taskIds.includes(ganttTask.id)).toBe(true);
-          
+
           // Verify sprintId is honored (all returned tasks should belong to the sprint)
-          const allMatchSprint = res.body.data.every((t: any) => !t.sprintId || t.sprintId === sprintId);
+          const allMatchSprint = res.body.data.every(
+            (t: any) => !t.sprintId || t.sprintId === sprintId,
+          );
           expect(allMatchSprint).toBe(true);
         });
     });
@@ -1168,7 +1170,9 @@ describe('TasksController (e2e)', () => {
         .expect((res) => {
           expect(res.body.deletedCount).toBe(0);
           expect(res.body.failedTasks.length).toBe(1);
-          expect(res.body.failedTasks[0].reason).toContain('Insufficient permissions');
+          // This user is in none of the task's scopes, so the answer does not
+          // confirm that the task exists.
+          expect(res.body.failedTasks[0].reason).toBe('Task not found');
         });
     });
 

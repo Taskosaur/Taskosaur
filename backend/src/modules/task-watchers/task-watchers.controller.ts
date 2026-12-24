@@ -44,8 +44,8 @@ export class TaskWatchersController {
     description: 'User is already watching this task',
   })
   @ApiBody({ type: CreateTaskWatcherDto })
-  create(@Body() createTaskWatcherDto: CreateTaskWatcherDto) {
-    return this.taskWatchersService.create(createTaskWatcherDto);
+  create(@Body() createTaskWatcherDto: CreateTaskWatcherDto, @CurrentUser() user: RequestingUser) {
+    return this.taskWatchersService.create(createTaskWatcherDto, user);
   }
 
   @Post('watch')
@@ -60,8 +60,8 @@ export class TaskWatchersController {
     description: 'User is already watching this task',
   })
   @ApiBody({ type: WatchTaskDto })
-  watchTask(@Body() watchTaskDto: WatchTaskDto) {
-    return this.taskWatchersService.watchTask(watchTaskDto);
+  watchTask(@Body() watchTaskDto: WatchTaskDto, @CurrentUser() user: RequestingUser) {
+    return this.taskWatchersService.watchTask(watchTaskDto, user);
   }
 
   @Post('unwatch')
@@ -73,8 +73,8 @@ export class TaskWatchersController {
   })
   @ApiResponse({ status: 404, description: 'Task watcher not found' })
   @ApiBody({ type: UnwatchTaskDto })
-  unwatchTask(@Body() unwatchTaskDto: UnwatchTaskDto) {
-    return this.taskWatchersService.unwatchTask(unwatchTaskDto);
+  unwatchTask(@Body() unwatchTaskDto: UnwatchTaskDto, @CurrentUser() user: RequestingUser) {
+    return this.taskWatchersService.unwatchTask(unwatchTaskDto, user);
   }
 
   @Post('toggle')
@@ -92,8 +92,8 @@ export class TaskWatchersController {
       },
     },
   })
-  toggleWatch(@Body() body: { taskId: string; userId: string }) {
-    return this.taskWatchersService.toggleWatch(body.taskId, body.userId);
+  toggleWatch(@Body() body: WatchTaskDto, @CurrentUser() user: RequestingUser) {
+    return this.taskWatchersService.toggleWatch(body.taskId, body.userId, user);
   }
 
   @Get()
@@ -130,8 +130,12 @@ export class TaskWatchersController {
     description: 'Filter stats by user ID',
   })
   @ApiResponse({ status: 200, description: 'Task watcher statistics' })
-  getWatcherStats(@Query('taskId') taskId?: string, @Query('userId') userId?: string) {
-    return this.taskWatchersService.getWatcherStats(taskId, userId);
+  getWatcherStats(
+    @CurrentUser() user: RequestingUser,
+    @Query('taskId') taskId?: string,
+    @Query('userId') userId?: string,
+  ) {
+    return this.taskWatchersService.getWatcherStats(user, taskId, userId);
   }
 
   @Get('task/:taskId')
@@ -139,8 +143,8 @@ export class TaskWatchersController {
   @ApiParam({ name: 'taskId', description: 'Task ID (UUID)' })
   @ApiResponse({ status: 200, description: 'List of users watching the task' })
   @ApiResponse({ status: 404, description: 'Task not found' })
-  getTaskWatchers(@Param('taskId') taskId: string) {
-    return this.taskWatchersService.getTaskWatchers(taskId);
+  getTaskWatchers(@Param('taskId') taskId: string, @CurrentUser() user: RequestingUser) {
+    return this.taskWatchersService.getTaskWatchers(taskId, user);
   }
 
   @Get('user/:userId/watched-tasks')
@@ -151,8 +155,11 @@ export class TaskWatchersController {
     description: 'List of tasks the user is watching',
   })
   @ApiResponse({ status: 404, description: 'User not found' })
-  getUserWatchedTasks(@Param('userId', ParseUUIDPipe) userId: string) {
-    return this.taskWatchersService.getUserWatchedTasks(userId);
+  getUserWatchedTasks(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @CurrentUser() user: RequestingUser,
+  ) {
+    return this.taskWatchersService.getUserWatchedTasks(userId, user);
   }
 
   @Get('check/:taskId/:userId')
@@ -166,8 +173,9 @@ export class TaskWatchersController {
   isUserWatchingTask(
     @Param('taskId') taskId: string,
     @Param('userId', ParseUUIDPipe) userId: string,
+    @CurrentUser() user: RequestingUser,
   ) {
-    return this.taskWatchersService.isUserWatchingTask(userId, taskId);
+    return this.taskWatchersService.isUserWatchingTask(userId, taskId, user);
   }
 
   @Get(':id')

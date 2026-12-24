@@ -10,6 +10,7 @@ import { TaskAttachment } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { promises as fs, existsSync } from 'fs';
 import * as path from 'path';
+import { AccessControlService } from '../../common/access-control.utils';
 import { StorageService } from '../storage/storage.service';
 import { previewContentTypeFor } from '../storage/upload-safety';
 import { Response } from 'express';
@@ -22,6 +23,7 @@ export class TaskAttachmentsService implements OnModuleInit {
   constructor(
     private prisma: PrismaService,
     private storageService: StorageService,
+    private accessControl: AccessControlService,
   ) {}
 
   async onModuleInit() {
@@ -37,73 +39,11 @@ export class TaskAttachmentsService implements OnModuleInit {
     }
   }
 
+  /** Resolve a task the caller may see, by the same rules as the task itself. */
   private async checkAccess(userId: string, taskIdOrSlug: string) {
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      taskIdOrSlug,
-    );
-
-    const task = await this.prisma.task.findFirst({
-      where: isUuid ? { id: taskIdOrSlug } : { slug: taskIdOrSlug },
-      select: {
-        id: true,
-        projectId: true,
-        project: {
-          select: {
-            workspaceId: true,
-            workspace: {
-              select: {
-                organizationId: true,
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        projectMembers: {
-          where: { projectId: task.projectId },
-          select: { role: true },
-        },
-        workspaceMembers: {
-          where: { workspaceId: task.project.workspaceId },
-          select: { role: true },
-        },
-        organizationMembers: {
-          where: {
-            organizationId: task.project.workspace.organizationId,
-          },
-          select: { role: true },
-        },
-      },
-    });
-
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
-
-    const hasAccess =
-      user.projectMembers.length > 0 ||
-      user.workspaceMembers.length > 0 ||
-      user.organizationMembers.length > 0;
-
-    if (!hasAccess) {
-      throw new ForbiddenException('You do not have access to this task');
-    }
-
-    return {
-      taskId: task.id,
-      projectRole: user.projectMembers[0]?.role,
-      workspaceRole: user.workspaceMembers[0]?.role,
-      organizationRole: user.organizationMembers[0]?.role,
-    };
+    const access = await this.accessControl.getTaskAccess(taskIdOrSlug, userId);
+    if (!access.task) throw new NotFoundException('Task not found');
+    return { taskId: access.task.id, canChange: access.canChange, isElevated: access.isElevated };
   }
 
   async create(
@@ -111,7 +51,10 @@ export class TaskAttachmentsService implements OnModuleInit {
     taskIdOrSlug: string,
     userId: string,
   ): Promise<TaskAttachment> {
-    const { taskId } = await this.checkAccess(userId, taskIdOrSlug);
+    const { taskId, canChange } = await this.checkAccess(userId, taskIdOrSlug);
+    if (!canChange) {
+      throw new ForbiddenException('You do not have permission to add attachments to this task');
+    }
 
     // Verify task exists and get metadata for storage
     const task = await this.prisma.task.findUnique({
@@ -455,17 +398,10 @@ export class TaskAttachmentsService implements OnModuleInit {
     }
 
     // Check if user has permission to delete
-    const { projectRole, workspaceRole, organizationRole } = await this.checkAccess(
-      requestUserId,
-      attachment.taskId,
-    );
+    const { canChange, isElevated } = await this.checkAccess(requestUserId, attachment.taskId);
+    const isUploader = attachment.createdBy === requestUserId;
 
-    const isAdmin =
-      ['OWNER', 'MANAGER', 'SUPER_ADMIN'].includes(projectRole) ||
-      ['OWNER', 'MANAGER', 'SUPER_ADMIN'].includes(workspaceRole) ||
-      ['OWNER', 'MANAGER', 'SUPER_ADMIN'].includes(organizationRole);
-
-    if (attachment.createdBy !== requestUserId && !isAdmin) {
+    if (!canChange || (!isUploader && !isElevated)) {
       throw new ForbiddenException('You do not have permission to delete this attachment');
     }
 

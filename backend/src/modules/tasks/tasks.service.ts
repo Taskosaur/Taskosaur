@@ -3693,8 +3693,9 @@ export class TasksService {
     }
 
     // Fetch tasks with project and member info
+    const reachable = await this.accessControl.getReachableTaskFilter(userId);
     const tasks = await this.prisma.task.findMany({
-      where: taskFilter,
+      where: { AND: [taskFilter, reachable] },
       include: {
         project: {
           include: {
@@ -4112,8 +4113,9 @@ export class TasksService {
       taskFilter.id = { in: finalTaskIds };
     }
 
+    const reachable = await this.accessControl.getReachableTaskFilter(userId);
     const tasks = await this.prisma.task.findMany({
-      where: taskFilter,
+      where: { AND: [taskFilter, reachable] },
       include: {
         project: {
           include: {
@@ -4401,8 +4403,9 @@ export class TasksService {
       taskFilter.id = { in: finalTaskIds };
     }
 
+    const reachable = await this.accessControl.getReachableTaskFilter(userId);
     const tasks = await this.prisma.task.findMany({
-      where: taskFilter,
+      where: { AND: [taskFilter, reachable] },
       include: {
         assignees: { select: { userId: true } },
       },

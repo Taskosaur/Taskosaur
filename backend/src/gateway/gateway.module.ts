@@ -2,9 +2,12 @@ import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { EventsGateway } from './events.gateway';
+import { PrismaModule } from '../prisma/prisma.module';
+import { AccessControlService } from '../common/access-control.utils';
 
 @Module({
   imports: [
+    PrismaModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],
       useFactory: (configService: ConfigService) => ({
@@ -16,7 +19,7 @@ import { EventsGateway } from './events.gateway';
       inject: [ConfigService],
     }),
   ],
-  providers: [EventsGateway],
+  providers: [EventsGateway, AccessControlService],
   exports: [EventsGateway],
 })
 export class GatewayModule {}
