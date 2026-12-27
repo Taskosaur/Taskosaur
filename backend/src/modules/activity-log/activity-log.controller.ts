@@ -71,6 +71,7 @@ export class ActivityLogController {
   })
   async getOrganizationRecentActivity(
     @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @CurrentUser() user: { id: string },
     @Query('limit') limit: string = '10',
     @Query('page') page: string = '1',
     @Query('entityType') entityType?: string,
@@ -113,6 +114,7 @@ export class ActivityLogController {
       validatedLimit,
       validatedPage,
       filters as { entityType?: string; userId?: string; startDate?: Date; endDate?: Date },
+      user.id,
     );
   }
 

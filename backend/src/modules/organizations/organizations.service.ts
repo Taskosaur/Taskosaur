@@ -890,22 +890,15 @@ export class OrganizationsService {
       },
     });
 
-    const recentActivities = await this.prisma.activityLog.findMany({
-      where: { organizationId },
-      include: {
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-            avatar: true,
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 4,
-    });
+    // The feed's own query, so this list hides the same private projects.
+    const { activities: recentActivities } =
+      await this.activityLog.getRecentActivityByOrganizationComprehensive(
+        organizationId,
+        4,
+        1,
+        {},
+        userId,
+      );
 
     const statusCategoryMap = new Map(
       statusCategories.map((status) => [status.id, status.category]),
@@ -946,12 +939,7 @@ export class OrganizationsService {
         entityType: activity.entityType,
         entityId: activity.entityId,
         createdAt: activity.createdAt,
-        user: {
-          id: activity.user.id,
-          name: `${activity.user.firstName} ${activity.user.lastName}`,
-          email: activity.user.email,
-          avatar: activity.user.avatar,
-        },
+        user: activity.user,
       })),
     };
   }

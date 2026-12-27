@@ -1,8 +1,23 @@
 // src/activity-log/activity-log.service.ts
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
-import { ActivityLog, ActivityType, Prisma } from '@prisma/client';
+import { ActivityType, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccessControlService } from '../../common/access-control.utils';
+import { redactActivityValue } from '../../common/redact-activity.util';
+
+const UUID_PATTERN = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+
+/** Entries of these types always belong to a project, even once it is gone. */
+const PROJECT_ENTITY_TYPES = [
+  'project',
+  'sprint',
+  'task',
+  'task label',
+  'task comment',
+  'taskcomment',
+  'taskattachment',
+  'task attchment',
+];
 
 @Injectable()
 export class ActivityLogService {
@@ -64,12 +79,52 @@ export class ActivityLogService {
         entityId: resolvedEntityId,
         userId: data.userId,
         organizationId: data.organizationId,
-        oldValue: data.oldValue || null,
-        newValue: data.newValue || null,
+        oldValue: redactActivityValue(data.oldValue) || null,
+        newValue: redactActivityValue(data.newValue) || null,
         createdBy: data.userId,
         updatedBy: data.userId,
       },
     });
+  }
+
+  /**
+   * Narrow a feed over `activity_logs al` to what the user could open directly.
+   *
+   * A feed covers a whole organization or workspace, private projects included,
+   * and its entries carry comment text and task fields. An entry is kept when its
+   * project is one the user can open. One that names no project is kept only if
+   * its type never belongs to one, so an entry whose task has been deleted is
+   * dropped rather than shown to the wrong person.
+   */
+  private async visibleProjectsOnly(
+    userId: string,
+    within: Prisma.ProjectWhereInput,
+  ): Promise<Prisma.Sql> {
+    const projects = await this.prisma.project.findMany({
+      where: { AND: [within, await this.accessControl.getReachableProjectFilter(userId)] },
+      select: { id: true },
+    });
+    const ids = projects.map((project) => project.id);
+    const uuidIn = (column: 'old_value' | 'new_value', key: 'projectId' | 'taskId') => {
+      const value = Prisma.sql`al.${Prisma.raw(column)}->>${Prisma.raw(`'${key}'`)}`;
+      return Prisma.sql`CASE WHEN ${value} ~* ${UUID_PATTERN} THEN (${value})::uuid END`;
+    };
+
+    return Prisma.sql`AND COALESCE(
+      COALESCE(
+        (SELECT p.id FROM projects p WHERE p.id = al.entity_id),
+        (SELECT t.project_id FROM tasks t WHERE t.id = al.entity_id),
+        (SELECT t.project_id FROM task_comments c JOIN tasks t ON t.id = c.task_id
+          WHERE c.id = al.entity_id),
+        (SELECT t.project_id FROM task_attachments a JOIN tasks t ON t.id = a.task_id
+          WHERE a.id = al.entity_id),
+        (SELECT s.project_id FROM sprints s WHERE s.id = al.entity_id),
+        ${uuidIn('new_value', 'projectId')},
+        ${uuidIn('old_value', 'projectId')},
+        (SELECT t.project_id FROM tasks t WHERE t.id = ${uuidIn('new_value', 'taskId')})
+      ) = ANY(${ids}::uuid[]),
+      LOWER(al.entity_type) <> ALL(${PROJECT_ENTITY_TYPES}::text[])
+    )`;
   }
 
   public getPrisma(): PrismaService {
@@ -345,7 +400,11 @@ export class ActivityLogService {
       take: limit,
     });
     return {
-      activities,
+      activities: activities.map((activity) => ({
+        ...activity,
+        oldValue: redactActivityValue(activity.oldValue),
+        newValue: redactActivityValue(activity.newValue),
+      })),
       pagination: {
         currentPage: page,
         totalPages,
@@ -382,6 +441,7 @@ export class ActivityLogService {
     workspaceId: string,
     limit: number = 10,
     page: number = 1,
+    userId: string,
   ) {
     const workspace = await this.prisma.workspace.findUnique({
       where: { id: workspaceId },
@@ -391,10 +451,11 @@ export class ActivityLogService {
     if (!workspace) {
       throw new Error('Workspace not found');
     }
+    const visibility = await this.visibleProjectsOnly(userId, { workspaceId });
     const totalResult: Array<{ count: bigint }> = await this.prisma.$queryRaw`
       SELECT COUNT(*)::bigint as count
       FROM activity_logs al
-      WHERE 
+      WHERE (
         (al.entity_type = 'Workspace' AND al.entity_id = ${workspaceId}::uuid)
         OR 
         (al.entity_type = 'Project' AND al.entity_id IN (
@@ -424,6 +485,7 @@ export class ActivityLogService {
             )
           )
         ))
+      ) ${visibility}
     `;
     const totalCount = Number(totalResult[0]?.count ?? 0);
     const totalPages = Math.ceil(totalCount / limit);
@@ -469,7 +531,7 @@ export class ActivityLogService {
     LEFT JOIN sprints sp ON al.entity_type = 'Sprint' AND al.entity_id = sp.id
     LEFT JOIN projects spp ON sp.project_id = spp.id
     LEFT JOIN workspaces spw ON spp.workspace_id = spw.id
-    WHERE
+    WHERE (
       (al.entity_type = 'Workspace' AND al.entity_id = ${workspaceId}::uuid)
       OR
       (al.entity_type = 'Project' AND al.entity_id IN (
@@ -506,6 +568,7 @@ export class ActivityLogService {
           )
         )
       ))
+    ) ${visibility}
     ORDER BY al.created_at DESC
     LIMIT ${limit}::int
     OFFSET ${offset}::int
@@ -548,61 +611,6 @@ export class ActivityLogService {
     };
   }
 
-  // activity-log.service.ts
-  async getRecentActivityByOrganization(
-    organizationId: string,
-    limit: number = 10,
-    page: number = 1,
-  ): Promise<{
-    activities: ActivityLog[]; // Keep the original ActivityLog type
-    pagination: {
-      currentPage: number;
-      totalPages: number;
-      totalCount: number;
-      hasNextPage: boolean;
-      hasPrevPage: boolean;
-    };
-  }> {
-    const whereClause = {
-      organizationId: organizationId,
-    };
-
-    const [totalCount, activities] = await Promise.all([
-      this.prisma.activityLog.count({
-        where: whereClause,
-      }),
-      this.prisma.activityLog.findMany({
-        where: whereClause,
-        include: {
-          user: {
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              email: true,
-              avatar: true,
-            },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-    ]);
-
-    const totalPages = Math.ceil(totalCount / limit);
-
-    return {
-      activities: activities, // ✅ Return the full ActivityLog objects
-      pagination: {
-        currentPage: page,
-        totalPages,
-        totalCount,
-        hasNextPage: page < totalPages,
-        hasPrevPage: page > 1,
-      },
-    };
-  }
   // Add these methods to your ActivityLogService
 
   async getOrganizationActivityStats(
@@ -692,76 +700,33 @@ export class ActivityLogService {
     };
   }
 
-  async getUserRecentActivity(
-    userId: string,
-    limit: number = 10,
-    page: number = 1,
-    organizationId?: string,
-  ): Promise<{
-    activities: ActivityLog[];
-    pagination: {
-      currentPage: number;
-      totalPages: number;
-      totalCount: number;
-      hasNextPage: boolean;
-      hasPrevPage: boolean;
-    };
-  }> {
-    const whereClause: any = { userId };
-
-    if (organizationId) {
-      whereClause.organizationId = organizationId;
-    }
-
-    const [totalCount, activities] = await Promise.all([
-      this.prisma.activityLog.count({ where: whereClause }),
-      this.prisma.activityLog.findMany({
-        where: whereClause,
-        include: {
-          user: {
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              email: true,
-              avatar: true,
-            },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-    ]);
-
-    const totalPages = Math.ceil(totalCount / limit);
-
-    return {
-      activities,
-      pagination: {
-        currentPage: page,
-        totalPages,
-        totalCount,
-        hasNextPage: page < totalPages,
-        hasPrevPage: page > 1,
-      },
-    };
-  }
-
   // src/modules/activity-log/activity-log.service.ts
+
+  /** Who has been invited is for those who manage invitations, as in their list. */
+  private redactForViewer(activity: any, isElevated: boolean): unknown {
+    const emails = !isElevated && activity.entity_type === 'Invitation';
+    return redactActivityValue(activity.new_value as unknown, { emails });
+  }
 
   async getRecentActivityByOrganizationComprehensive(
     organizationId: string,
     limit: number = 10,
     page: number = 1,
-    filters?: {
+    filters: {
       entityType?: string;
       userId?: string;
       startDate?: Date;
       endDate?: Date;
     },
+    viewerId: string,
   ) {
     const offset = (page - 1) * limit;
+
+    // Organization owners and managers can open every project in it.
+    const { isElevated } = await this.accessControl.getOrgAccess(organizationId, viewerId);
+    const visibility = isElevated
+      ? Prisma.empty
+      : await this.visibleProjectsOnly(viewerId, { workspace: { organizationId } });
 
     const entityTypeFilter = filters?.entityType
       ? Prisma.sql`AND al.entity_type = ${filters.entityType}`
@@ -809,6 +774,7 @@ export class ActivityLogService {
       ${userIdFilter}
       ${startDateFilter}
       ${endDateFilter}
+      ${visibility}
     `;
 
     const totalCount = Number(totalResult[0]?.count ?? 0);
@@ -889,6 +855,7 @@ export class ActivityLogService {
       ${userIdFilter}
       ${startDateFilter}
       ${endDateFilter}
+      ${visibility}
       ORDER BY al.created_at DESC
       LIMIT ${limit}::int
       OFFSET ${offset}::int
@@ -901,7 +868,7 @@ export class ActivityLogService {
         description: activity.description,
         entityType: activity.entity_type,
         entityId: activity.entity_id,
-        newValue: activity.new_value,
+        newValue: this.redactForViewer(activity, isElevated),
         createdAt: activity.created_at,
         taskSlug: activity.task_slug || null,
         projectSlug:

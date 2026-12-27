@@ -163,6 +163,7 @@ export class WorkspacesController {
   @Roles(Role.VIEWER, Role.MEMBER, Role.MANAGER, Role.OWNER)
   getWorkspaceRecentActivity(
     @Param('workspaceId', ParseUUIDPipe) workspaceId: string,
+    @CurrentUser() user: { id: string },
     @Query('limit') limit: string = '10',
     @Query('page') page: string = '1',
   ) {
@@ -175,6 +176,7 @@ export class WorkspacesController {
       workspaceId,
       validatedLimit,
       validatedPage,
+      user.id,
     );
   }
 

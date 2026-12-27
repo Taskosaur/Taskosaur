@@ -408,7 +408,14 @@ export class InvitationsService {
 
     this.logger.log(`Created invitation for ${dto.inviteeEmail} (ID: ${invitation.id})`);
 
-    return { ...invitation, emailSent };
+    // As in resendInvitation: the token goes to the invitee by email and nowhere
+    // else. This response is also what the activity log records.
+    const invitationWithoutToken: Omit<typeof invitation, 'token'> & { token?: string } = {
+      ...invitation,
+    };
+    delete invitationWithoutToken.token;
+
+    return { ...invitationWithoutToken, emailSent };
   }
   async deleteInvitation(invitationId: string, userId: string) {
     const invitation = await this.prisma.invitation.findUnique({
@@ -871,10 +878,26 @@ export class InvitationsService {
     return { message: 'Invitation declined successfully' };
   }
 
-  getUserInvitations(email: string) {
+  /**
+   * Pending invitations for the signed-in user, with the token that accepts them.
+   *
+   * Registering does not prove an address belongs to whoever typed it, so an
+   * account made after an invitation was sent does not receive that invitation
+   * here: anyone could register the invited address and join in its place. The
+   * link in the email still works for them, and having it is the proof. Accounts
+   * that already existed, or whose address is verified, see it as before.
+   */
+  async getUserInvitations(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { email: true, emailVerified: true, createdAt: true },
+    });
+    if (!user) return [];
+
     return this.prisma.invitation.findMany({
       where: {
-        inviteeEmail: email,
+        inviteeEmail: user.email,
+        ...(user.emailVerified ? {} : { createdAt: { gte: user.createdAt } }),
         status: 'PENDING',
         expiresAt: { gt: new Date() },
       },

@@ -47,7 +47,7 @@ export class InvitationsController {
   @ApiOperation({ summary: 'Get user invitations' })
   getUserInvitations(@Req() req: Request) {
     const user = getAuthUser(req);
-    return this.invitationsService.getUserInvitations(user.email);
+    return this.invitationsService.getUserInvitations(user.id);
   }
   @Get('entity/:entityType/:entityId')
   @ApiOperation({
