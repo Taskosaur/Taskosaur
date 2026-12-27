@@ -7,6 +7,7 @@ import { AuthResponseDto } from '../dto/auth-response.dto';
 import { JwtPayload } from '../strategies/jwt.strategy';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
+import { hashRefreshToken } from '../refresh-token.util';
 
 const SETUP_LOCK_ID = 7203118;
 
@@ -151,7 +152,7 @@ export class SetupService implements OnApplicationBootstrap {
         // Save refresh token
         await prismaTransaction.user.update({
           where: { id: user.id },
-          data: { refreshToken },
+          data: { refreshToken: hashRefreshToken(refreshToken) },
         });
 
         return {

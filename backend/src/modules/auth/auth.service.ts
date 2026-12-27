@@ -19,6 +19,7 @@ import { SYSTEM_USER_ID } from '../../common/constants';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { Role } from '@prisma/client';
 import { hashResetToken } from './reset-token.util';
+import { refreshTokenMatches } from './refresh-token.util';
 import { SettingsService } from '../settings/settings.service';
 
 @Injectable()
@@ -33,7 +34,7 @@ export class AuthService {
   ) {}
 
   async validateUser(email: string, password: string) {
-    const user = await this.usersService.findByEmail(email);
+    const user = await this.usersService.findByEmailWithPassword(email);
 
     // Prevent system user from authenticating
     if (user && user.id === SYSTEM_USER_ID) {
@@ -234,8 +235,9 @@ export class AuthService {
 
       const payload = decoded as JwtPayload;
       const user = await this.usersService.findOne(payload.sub);
+      const storedHash = await this.usersService.getRefreshTokenHash(payload.sub);
 
-      if (!user || user.refreshToken !== refreshToken) {
+      if (!user || !refreshTokenMatches(refreshToken, storedHash)) {
         throw new UnauthorizedException('Invalid refresh token');
       }
 

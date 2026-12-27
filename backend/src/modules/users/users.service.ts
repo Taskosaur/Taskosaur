@@ -12,8 +12,12 @@ import { User, Role } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { ChangePasswordDto } from '../auth/dto/change-password.dto';
 import { StorageService } from '../storage/storage.service';
+import { hashRefreshToken } from '../auth/refresh-token.util';
 
 const BCRYPT_SALT_ROUNDS = 12;
+
+/** A user without the columns that sign someone in. */
+export type SafeUser = Omit<User, 'password' | 'refreshToken' | 'resetToken' | 'resetTokenExpiry'>;
 
 @Injectable()
 export class UsersService {
@@ -73,7 +77,7 @@ export class UsersService {
     return userWithoutPassword;
   }
 
-  async findAll(): Promise<Omit<User, 'password'>[]> {
+  async findAll(): Promise<SafeUser[]> {
     return this.prisma.user.findMany({
       select: {
         id: true,
@@ -90,11 +94,8 @@ export class UsersService {
         status: true,
         lastLoginAt: true,
         emailVerified: true,
-        refreshToken: true,
         preferences: true,
         onboardInfo: true,
-        resetToken: true,
-        resetTokenExpiry: true,
         defaultOrganizationId: true,
         source: true,
         externalId: true,
@@ -107,7 +108,7 @@ export class UsersService {
     });
   }
 
-  async findOne(id: string): Promise<Omit<User, 'password'>> {
+  async findOne(id: string): Promise<SafeUser> {
     const user = await this.prisma.user.findUnique({
       where: { id },
       select: {
@@ -125,11 +126,8 @@ export class UsersService {
         status: true,
         lastLoginAt: true,
         emailVerified: true,
-        refreshToken: true,
         preferences: true,
         onboardInfo: true,
-        resetToken: true,
-        resetTokenExpiry: true,
         defaultOrganizationId: true,
         source: true,
         externalId: true,
@@ -224,6 +222,22 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
     return user.password;
+  }
+
+  async getRefreshTokenHash(id: string): Promise<string | null> {
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      select: { refreshToken: true },
+    });
+    return user?.refreshToken ?? null;
+  }
+
+  /** For signing in only: this is the one lookup that returns the password hash. */
+  findByEmailWithPassword(email: string) {
+    return this.prisma.user.findUnique({
+      where: { email },
+      omit: { password: false },
+    });
   }
 
   findByEmail(email: string) {
@@ -339,7 +353,7 @@ export class UsersService {
     await this.prisma.user.update({
       where: { id: userId },
       data: {
-        refreshToken,
+        refreshToken: refreshToken ? hashRefreshToken(refreshToken) : null,
       },
     });
   }

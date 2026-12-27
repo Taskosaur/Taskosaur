@@ -10,12 +10,72 @@ import {
   CreateRuleDto,
 } from '../dto';
 import { MessageStatus, Prisma } from '@prisma/client';
+
+/** What a response may say about the person an inbox assigns tasks to. */
+const ASSIGNEE_SELECT = {
+  id: true,
+  firstName: true,
+  lastName: true,
+  email: true,
+} as const;
+
+/**
+ * What a response may say about the connected mail account.
+ *
+ * imapPassword and smtpPassword are deliberately absent. They are AES-256-GCM
+ * ciphertext rather than plaintext, but nothing in the UI needs the value and an
+ * installation with a known ENCRYPTION_KEY would let a reader decrypt them.
+ */
+const EMAIL_ACCOUNT_SELECT = {
+  id: true,
+  emailAddress: true,
+  displayName: true,
+  syncEnabled: true,
+  lastSyncAt: true,
+  lastSyncError: true,
+  imapHost: true,
+  imapPort: true,
+  imapUseSsl: true,
+  imapServername: true,
+  smtpHost: true,
+  smtpPort: true,
+  smtpServername: true,
+  smtpRequireTls: true,
+  smtpUsername: true,
+  imapUsername: true,
+} as const;
+
 @Injectable()
 export class ProjectInboxService {
   constructor(
     private prisma: PrismaService,
     private crypto: CryptoService,
   ) {}
+
+  /**
+   * Tasks made from this inbox may only be assigned to somebody who already works
+   * in the project or its workspace. Any other user id is a stranger's.
+   */
+  private async isAssignable(projectId: string, userId: string): Promise<boolean> {
+    const project = await this.prisma.project.findFirst({
+      where: {
+        id: projectId,
+        OR: [
+          { members: { some: { userId } } },
+          { workspace: { members: { some: { userId } } } },
+          { workspace: { organization: { ownerId: userId } } },
+        ],
+      },
+      select: { id: true },
+    });
+    return project !== null;
+  }
+
+  private async assertAssignable(projectId: string, userId?: string | null): Promise<void> {
+    if (userId && !(await this.isAssignable(projectId, userId))) {
+      throw new BadRequestException('The default assignee must be a member of this project');
+    }
+  }
 
   async createInbox(projectId: string, data: CreateInboxDto) {
     // Check if project exists
@@ -46,6 +106,8 @@ export class ProjectInboxService {
       }
     }
 
+    await this.assertAssignable(projectId, data.defaultAssigneeId);
+
     const synncInterval = data.syncInterval ? parseInt(data.syncInterval, 10) : 5;
     return this.prisma.projectInbox.create({
       data: {
@@ -66,15 +128,8 @@ export class ProjectInboxService {
       include: {
         project: true,
         defaultStatus: true,
-        defaultAssignee: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-          },
-        },
-        emailAccount: true,
+        defaultAssignee: { select: ASSIGNEE_SELECT },
+        emailAccount: { select: EMAIL_ACCOUNT_SELECT },
       },
     });
   }
@@ -85,39 +140,8 @@ export class ProjectInboxService {
       include: {
         project: true,
         defaultStatus: true,
-        defaultAssignee: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-          },
-        },
-        emailAccount: {
-          select: {
-            id: true,
-            emailAddress: true,
-            displayName: true,
-            syncEnabled: true,
-            lastSyncAt: true,
-            lastSyncError: true,
-            imapHost: true,
-            imapPort: true,
-            imapUseSsl: true,
-            imapServername: true,
-            smtpHost: true,
-            smtpPort: true,
-            smtpServername: true,
-            smtpRequireTls: true,
-            smtpUsername: true,
-            imapUsername: true,
-            // imapPassword and smtpPassword are deliberately absent. They are
-            // AES-256-GCM ciphertext rather than plaintext, but the sample env
-            // ships an example ENCRYPTION_KEY and the code falls back to a
-            // development default when it is unset, so on either of those a
-            // reader could decrypt them. Nothing in the UI needs the value.
-          },
-        },
+        defaultAssignee: { select: ASSIGNEE_SELECT },
+        emailAccount: { select: EMAIL_ACCOUNT_SELECT },
         _count: {
           select: {
             messages: true,
@@ -149,6 +173,10 @@ export class ProjectInboxService {
       }
     }
 
+    if (data.defaultAssigneeId !== inbox.defaultAssigneeId) {
+      await this.assertAssignable(projectId, data.defaultAssigneeId);
+    }
+
     return this.prisma.projectInbox.update({
       where: { id: inbox.id },
       data: {
@@ -167,8 +195,8 @@ export class ProjectInboxService {
       include: {
         project: true,
         defaultStatus: true,
-        defaultAssignee: true,
-        emailAccount: true,
+        defaultAssignee: { select: ASSIGNEE_SELECT },
+        emailAccount: { select: EMAIL_ACCOUNT_SELECT },
       },
     });
   }
@@ -383,9 +411,10 @@ export class ProjectInboxService {
       throw new BadRequestException('Message already converted to task');
     }
 
-    // Check for existing thread
+    // Check for existing thread. The thread id comes from headers the sender
+    // writes, so it only ever matches a task of this project.
     const existingTask = await this.prisma.task.findFirst({
-      where: { emailThreadId: message.threadId },
+      where: { emailThreadId: message.threadId, projectId },
       include: { project: true },
     });
 
@@ -414,6 +443,13 @@ export class ProjectInboxService {
       return existingTask;
     }
 
+    // Checked again here: the person may have left since the inbox was set up.
+    const { defaultAssigneeId } = message.projectInbox;
+    const assigneeId =
+      defaultAssigneeId && (await this.isAssignable(projectId, defaultAssigneeId))
+        ? defaultAssigneeId
+        : null;
+
     // Create new task
     const { taskNumber, projectSlug } = await this.getNextTaskNumber(
       message.projectInbox.projectId,
@@ -434,16 +470,14 @@ export class ProjectInboxService {
         taskNumber,
         slug,
         assignees: {
-          create: message.projectInbox.defaultAssigneeId
-            ? [{ userId: message.projectInbox.defaultAssigneeId }]
-            : [],
+          create: assigneeId ? [{ userId: assigneeId }] : [],
         },
         reporters: { create: [{ userId: userId }] },
       },
       include: {
         project: true,
         status: true,
-        assignees: { include: { user: true } },
+        assignees: { include: { user: { select: ASSIGNEE_SELECT } } },
       },
     });
 

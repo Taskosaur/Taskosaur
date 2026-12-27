@@ -10,6 +10,7 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { SettingsService } from '../../settings/settings.service';
 import { Role, UserSource, UserStatus } from '@prisma/client';
 import { JwtPayload } from '../strategies/jwt.strategy';
+import { hashRefreshToken } from '../refresh-token.util';
 
 // openid-client v5 is ESM-only — must use dynamic import in CommonJS
 let _oidcModule: typeof import('openid-client') | null = null;
@@ -212,7 +213,7 @@ export class OidcService {
     // Store refresh token
     await this.prisma.user.update({
       where: { id: user.id },
-      data: { refreshToken, lastLoginAt: new Date() },
+      data: { refreshToken: hashRefreshToken(refreshToken), lastLoginAt: new Date() },
     });
 
     return {
