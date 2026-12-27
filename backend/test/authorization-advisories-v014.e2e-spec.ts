@@ -519,7 +519,10 @@ describe('Authorization advisories fixed after v0.1.3 (e2e)', () => {
         );
       await post('/forgot-password', { email: user.email });
       spy.mockRestore();
-      const { resetToken } = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+      const { resetToken } = await prisma.user.findUniqueOrThrow({
+        where: { id: user.id },
+        select: { resetToken: true },
+      });
       expect(resetToken).toMatch(/^[0-9a-f]{64}$/);
       expect(sent).toHaveLength(1);
       expect(sent[0]).not.toContain(resetToken);

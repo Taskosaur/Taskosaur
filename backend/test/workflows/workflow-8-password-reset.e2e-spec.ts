@@ -102,9 +102,10 @@ describe('Workflow 8: Password Reset Flow (e2e)', () => {
       // Verify the user has a reset token stored (hashed version)
       const updatedUser = await prismaService.user.findUnique({
         where: { id: user.id },
+        select: { resetToken: true, resetTokenExpiry: true },
       });
-      expect(updatedUser?.resetToken).toBeDefined();
-      expect(updatedUser?.resetTokenExpiry).toBeDefined();
+      expect(updatedUser?.resetToken).toBeTruthy();
+      expect(updatedUser?.resetTokenExpiry).toBeTruthy();
     });
 
     it('Step 2: Verify reset token is valid', async () => {

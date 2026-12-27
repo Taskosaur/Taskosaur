@@ -22,6 +22,9 @@ describe('InvitationsController (e2e)', () => {
   let invitationId: string;
   let invitationToken: string;
 
+  const tokenOf = async (id: string) =>
+    (await prismaService.invitation.findUniqueOrThrow({ where: { id } })).token;
+
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -119,26 +122,25 @@ describe('InvitationsController (e2e)', () => {
   });
 
   describe('/invitations (POST)', () => {
-    it('should create an organization invitation', () => {
+    it('should create an organization invitation', async () => {
       const createDto: CreateInvitationDto = {
         inviteeEmail: `new-member-${Date.now()}@example.com`,
         organizationId: organizationId,
         role: 'MEMBER',
       };
 
-      return request(app.getHttpServer())
+      const res = await request(app.getHttpServer())
         .post('/api/invitations')
         .set('Authorization', `Bearer ${accessToken}`)
         .send(createDto)
-        .expect(HttpStatus.CREATED)
-        .expect((res) => {
-          expect(res.body).toHaveProperty('id');
-          expect(res.body).toHaveProperty('token');
-          expect(res.body.inviteeEmail).toBe(createDto.inviteeEmail);
-          expect(res.body.organizationId).toBe(organizationId);
-          invitationId = res.body.id;
-          invitationToken = res.body.token;
-        });
+        .expect(HttpStatus.CREATED);
+      expect(res.body).toHaveProperty('id');
+      expect(res.body.inviteeEmail).toBe(createDto.inviteeEmail);
+      expect(res.body.organizationId).toBe(organizationId);
+      // The token goes out by email only.
+      expect(res.body).not.toHaveProperty('token');
+      invitationId = res.body.id;
+      invitationToken = await tokenOf(invitationId);
     });
 
     it('should create a workspace invitation', () => {
@@ -296,7 +298,7 @@ describe('InvitationsController (e2e)', () => {
         .set('Authorization', `Bearer ${accessToken}`)
         .send(createDto);
 
-      acceptToken = res.body.token;
+      acceptToken = await tokenOf(res.body.id);
     });
 
     it('should accept an invitation', async () => {
