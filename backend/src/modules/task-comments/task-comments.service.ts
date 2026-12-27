@@ -14,6 +14,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { EmailService } from '../email/email.service';
 import { EmailTemplate, EmailPriority } from '../email/dto/email.dto';
 import { ConfigService } from '@nestjs/config';
+import { AccessControlService } from '../../common/access-control.utils';
 
 const AUTHOR_SELECT = {
   id: true,
@@ -30,8 +31,6 @@ const AUTHOR_SELECT_WITH_EMAIL = {
   avatar: true,
 } as const;
 
-const ADMIN_ROLES = ['OWNER', 'MANAGER', 'SUPER_ADMIN'];
-
 @Injectable()
 export class TaskCommentsService {
   constructor(
@@ -40,6 +39,7 @@ export class TaskCommentsService {
     private notificationsService: NotificationsService,
     private emailService: EmailService,
     private configService: ConfigService,
+    private accessControl: AccessControlService,
   ) {}
 
   private getCommentIncludeClause(includeEmail = false) {
@@ -78,83 +78,27 @@ export class TaskCommentsService {
     };
   }
 
-  private async checkAccess(userId: string, taskId: string) {
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId);
+  /**
+   * Resolve a task the caller may see, by the same rules as the task itself.
+   * Belonging to the organization or workspace around a private project does not
+   * open its comments.
+   */
+  private async checkAccess(userId: string, taskIdOrSlug: string, write = false) {
+    const access = await this.accessControl.getTaskAccess(taskIdOrSlug, userId);
+    if (!access.task) throw new NotFoundException('Task not found');
 
-    const task = await this.prisma.task.findFirst({
-      where: isUuid ? { id: taskId } : { slug: taskId },
-      select: {
-        id: true,
-        projectId: true,
-        project: {
-          select: {
-            workspaceId: true,
-            workspace: {
-              select: {
-                organizationId: true,
-              },
-            },
-          },
-        },
-      },
+    const project = await this.prisma.project.findUnique({
+      where: { id: access.task.projectId },
+      select: { workspace: { select: { organization: { select: { archive: true } } } } },
     });
-
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-
-    const org = await this.prisma.organization.findUnique({
-      where: { id: task.project.workspace.organizationId },
-      select: { id: true, archive: true },
-    });
-    if (!org) {
-      throw new NotFoundException('Organization not found');
-    }
-
-    if (org.archive) {
+    if (project?.workspace.organization.archive) {
       throw new ForbiddenException('Operation not allowed in an archived organization');
     }
 
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        projectMembers: {
-          where: { projectId: task.projectId },
-          select: { role: true },
-        },
-        workspaceMembers: {
-          where: { workspaceId: task.project.workspaceId },
-          select: { role: true },
-        },
-        organizationMembers: {
-          where: {
-            organizationId: task.project.workspace.organizationId,
-          },
-          select: { role: true },
-        },
-      },
-    });
-
-    if (!user) {
-      throw new NotFoundException('User not found');
+    if (write && !access.canChange) {
+      throw new ForbiddenException('You do not have permission to comment on this task');
     }
-
-    const hasAccess =
-      user.projectMembers.length > 0 ||
-      user.workspaceMembers.length > 0 ||
-      user.organizationMembers.length > 0;
-
-    if (!hasAccess) {
-      throw new ForbiddenException('You do not have access to this task');
-    }
-
-    return {
-      taskId: task.id,
-      projectRole: user.projectMembers[0]?.role,
-      workspaceRole: user.workspaceMembers[0]?.role,
-      organizationRole: user.organizationMembers[0]?.role,
-    };
+    return { taskId: access.task.id, isElevated: access.isElevated };
   }
 
   private async handleNotifications(
@@ -340,7 +284,7 @@ export class TaskCommentsService {
 
   async create(createTaskCommentDto: CreateTaskCommentDto, userId: string): Promise<TaskComment> {
     const { taskId, parentCommentId } = createTaskCommentDto;
-    const { taskId: resolvedTaskId } = await this.checkAccess(userId, taskId);
+    const { taskId: resolvedTaskId } = await this.checkAccess(userId, taskId, true);
 
     // Verify task exists and is not archived
     const task = await this.prisma.task.findUnique({
@@ -592,7 +536,7 @@ export class TaskCommentsService {
     }
 
     // Check if user has access to the project
-    await this.checkAccess(userId, comment.taskId);
+    await this.checkAccess(userId, comment.taskId, true);
 
     // Verify task is not archived
     const task = await this.prisma.task.findUnique({
@@ -655,17 +599,9 @@ export class TaskCommentsService {
     }
 
     // Check if user has access to the project
-    const { projectRole, workspaceRole, organizationRole } = await this.checkAccess(
-      userId,
-      comment.taskId,
-    );
+    const { isElevated } = await this.checkAccess(userId, comment.taskId);
 
-    const isAdmin =
-      ADMIN_ROLES.includes(projectRole) ||
-      ADMIN_ROLES.includes(workspaceRole) ||
-      ADMIN_ROLES.includes(organizationRole);
-
-    if (comment.authorId !== userId && !isAdmin) {
+    if (comment.authorId !== userId && !isElevated) {
       throw new ForbiddenException('You can only delete your own comments');
     }
 

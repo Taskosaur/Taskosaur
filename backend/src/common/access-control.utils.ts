@@ -638,6 +638,22 @@ export class AccessControlService {
   }
 
   /**
+   * The projects this user can open, by the same rules as getProjectAccess. For
+   * filtering lists that sit inside an organization or workspace already checked.
+   */
+  async getReachableProjectFilter(userId: string): Promise<Prisma.ProjectWhereInput> {
+    if (await this.checkSuperAdmin(userId)) return {};
+    const elevated = { some: { userId, role: { in: [Role.MANAGER, Role.OWNER] } } };
+    return {
+      OR: [
+        { workspace: { organization: { ownerId: userId } } },
+        { workspace: { organization: { members: elevated } } },
+        ...(this.getProjectVisibilityFilter(userId) as Prisma.ProjectWhereInput[]),
+      ],
+    };
+  }
+
+  /**
    * The tasks a bulk operation may even consider for this user. Each one is still
    * checked on its own before it is changed; this only keeps a request for "all"
    * tasks from walking, and then naming, tasks that belong to other tenants.

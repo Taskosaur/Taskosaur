@@ -2890,10 +2890,13 @@ export class TasksService {
 
   async addComment(taskId: string, comment: string, userId: string) {
     // Check task access first and get task object
-    const { task } = await this.accessControl.getTaskAccess(taskId, userId);
+    const { task, canChange } = await this.accessControl.getTaskAccess(taskId, userId);
 
     if (!task) {
       throw new NotFoundException('Task not found');
+    }
+    if (!canChange) {
+      throw new ForbiddenException('You do not have permission to comment on this task');
     }
 
     const newComment = await this.prisma.taskComment.create({

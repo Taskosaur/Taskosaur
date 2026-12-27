@@ -5,40 +5,60 @@ import {
   ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
-import { Label } from '@prisma/client';
+import { Label, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AccessControlService } from '../../common/access-control.utils';
 import { CreateLabelDto } from './dto/create-label.dto';
 import { UpdateLabelDto } from './dto/update-label.dto';
 import { AssignLabelDto, AssignMultipleLabelsDto } from './dto/assign-label.dto';
 
 @Injectable()
 export class LabelsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private accessControl: AccessControlService,
+  ) {}
+
+  /**
+   * Labels follow the project or task they are on. Workspace membership alone
+   * does not reach a private project, so it does not reach its labels either.
+   */
+  private async requireProjectChange(projectId: string, userId: string, action: string) {
+    const { canChange } = await this.accessControl.getProjectAccess(projectId, userId);
+    if (!canChange) {
+      throw new ForbiddenException(`You do not have permission to ${action}`);
+    }
+  }
+
+  private async requireTaskChange(taskIdOrSlug: string, userId: string) {
+    const { task, canChange } = await this.accessControl.getTaskAccess(taskIdOrSlug, userId);
+    if (!task) throw new NotFoundException('Task not found');
+    if (!canChange) {
+      throw new ForbiddenException('You do not have permission to modify labels in this project');
+    }
+    const { workspaceId } = await this.prisma.project.findUniqueOrThrow({
+      where: { id: task.projectId },
+      select: { workspaceId: true },
+    });
+    return { id: task.id, workspaceId };
+  }
 
   async create(createLabelDto: CreateLabelDto, userId: string): Promise<Label> {
     // Check if project exists and user has access
     const project = await this.prisma.project.findUnique({
       where: { id: createLabelDto.projectId },
-      include: {
-        workspace: {
-          include: {
-            members: {
-              where: { userId },
-              select: { role: true },
-            },
-          },
-        },
-      },
+      select: { workspaceId: true },
     });
 
     if (!project) {
       throw new NotFoundException('Project not found');
     }
 
-    // Check if user has access to the workspace
-    if (project.workspace.members.length === 0) {
-      throw new ForbiddenException('You do not have permission to create labels in this project');
-    }
+    await this.requireProjectChange(
+      createLabelDto.projectId,
+      userId,
+      'create labels in this project',
+    );
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -113,51 +133,32 @@ export class LabelsService {
   }
 
   async findAll(projectId: string | undefined, userId: string): Promise<Label[]> {
-    const whereClause: any = {};
+    // The labels of a workspace are shared between its projects, but only those
+    // whose project the user can open are listed: a label names its project.
+    const reachable = await this.accessControl.getReachableProjectFilter(userId);
+    const whereClause: Prisma.LabelWhereInput = {};
 
     if (projectId) {
-      // Verify user has access to the project
       const project = await this.prisma.project.findUnique({
         where: { id: projectId },
-        include: {
-          workspace: {
-            include: {
-              members: {
-                where: { userId },
-                select: { role: true },
-              },
-            },
-          },
-        },
+        select: { workspaceId: true },
       });
 
       if (!project) {
         throw new NotFoundException('Project not found');
       }
 
-      // Check if user has access to the workspace
-      if (project.workspace.members.length === 0) {
-        throw new ForbiddenException('You do not have permission to view labels in this project');
-      }
+      await this.accessControl.getProjectAccess(projectId, userId);
 
       whereClause.OR = [
         { project: { workspaceId: project.workspaceId } },
         { workspaceLabels: { some: { workspaceId: project.workspaceId } } },
       ];
+      whereClause.project = reachable;
     } else {
-      // If no projectId, get all labels from projects user has access to
-      const accessibleProjects = await this.prisma.project.findMany({
-        where: {
-          workspace: {
-            members: {
-              some: { userId },
-            },
-          },
-        },
-        select: { id: true },
-      });
-
-      whereClause.projectId = { in: accessibleProjects.map((p) => p.id) };
+      whereClause.project = {
+        AND: [{ workspace: { members: { some: { userId } } } }, reachable],
+      };
     }
 
     return this.prisma.label.findMany({
@@ -190,22 +191,13 @@ export class LabelsService {
   }
 
   async findOne(id: string, userId: string) {
+    const reachable = await this.accessControl.getReachableProjectFilter(userId);
     const label = await this.prisma.label.findUnique({
       where: { id },
       include: {
-        project: {
-          include: {
-            workspace: {
-              include: {
-                members: {
-                  where: { userId },
-                  select: { role: true },
-                },
-              },
-            },
-          },
-        },
+        project: { include: { workspace: true } },
         taskLabels: {
+          where: { task: { project: reachable } },
           include: {
             task: {
               select: {
@@ -250,10 +242,7 @@ export class LabelsService {
       throw new NotFoundException('Label not found');
     }
 
-    // Check if user has access to the workspace
-    if (label.project.workspace.members.length === 0) {
-      throw new ForbiddenException('You do not have permission to view this label');
-    }
+    await this.accessControl.getProjectAccess(label.projectId, userId);
 
     // Flatten nested assignees for API backward compatibility
     return {
@@ -274,30 +263,14 @@ export class LabelsService {
     // Verify label exists and user has access
     const label = await this.prisma.label.findUnique({
       where: { id },
-      include: {
-        project: {
-          include: {
-            workspace: {
-              include: {
-                members: {
-                  where: { userId },
-                  select: { role: true },
-                },
-              },
-            },
-          },
-        },
-      },
+      select: { projectId: true },
     });
 
     if (!label) {
       throw new NotFoundException('Label not found');
     }
 
-    // Check if user has access to the workspace
-    if (label.project.workspace.members.length === 0) {
-      throw new ForbiddenException('You do not have permission to update labels in this project');
-    }
+    await this.requireProjectChange(label.projectId, userId, 'update labels in this project');
 
     try {
       const updatedLabel = await this.prisma.label.update({
@@ -361,30 +334,14 @@ export class LabelsService {
     // Verify label exists and user has access
     const label = await this.prisma.label.findUnique({
       where: { id },
-      include: {
-        project: {
-          include: {
-            workspace: {
-              include: {
-                members: {
-                  where: { userId },
-                  select: { role: true },
-                },
-              },
-            },
-          },
-        },
-      },
+      select: { projectId: true },
     });
 
     if (!label) {
       throw new NotFoundException('Label not found');
     }
 
-    // Check if user has access to the workspace
-    if (label.project.workspace.members.length === 0) {
-      throw new ForbiddenException('You do not have permission to delete labels in this project');
-    }
+    await this.requireProjectChange(label.projectId, userId, 'delete labels in this project');
 
     try {
       await this.prisma.label.delete({
@@ -402,40 +359,13 @@ export class LabelsService {
   async assignLabelToTask(assignLabelDto: AssignLabelDto, userId: string): Promise<void> {
     const { taskId, labelId } = assignLabelDto;
 
-    // Verify task and label exist and user has access
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId);
-    const task = await this.prisma.task.findFirst({
-      where: isUuid ? { id: taskId } : { slug: taskId },
-      include: {
-        project: {
-          include: {
-            workspace: {
-              include: {
-                members: {
-                  where: { userId },
-                  select: { role: true },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-
-    // Check if user has access to the workspace
-    if (task.project.workspace.members.length === 0) {
-      throw new ForbiddenException('You do not have permission to modify labels in this project');
-    }
+    const task = await this.requireTaskChange(taskId, userId);
 
     const label = await this.prisma.label.findUnique({
       where: { id: labelId },
       include: {
         project: { select: { workspaceId: true } },
-        workspaceLabels: { where: { workspaceId: task.project.workspaceId } },
+        workspaceLabels: { where: { workspaceId: task.workspaceId } },
       },
     });
 
@@ -443,10 +373,7 @@ export class LabelsService {
       throw new NotFoundException('Label not found');
     }
 
-    if (
-      task.project.workspaceId !== label.project.workspaceId &&
-      label.workspaceLabels.length === 0
-    ) {
+    if (task.workspaceId !== label.project.workspaceId && label.workspaceLabels.length === 0) {
       throw new ConflictException(
         'Task and label must belong to the same workspace or be inherited',
       );
@@ -464,13 +391,13 @@ export class LabelsService {
         await tx.workspaceLabel.upsert({
           where: {
             workspaceId_labelId: {
-              workspaceId: task.project.workspaceId,
+              workspaceId: task.workspaceId,
               labelId,
             },
           },
           update: {},
           create: {
-            workspaceId: task.project.workspaceId,
+            workspaceId: task.workspaceId,
             labelId,
           },
         });
@@ -484,34 +411,7 @@ export class LabelsService {
   }
 
   async removeLabelFromTask(taskId: string, labelId: string, userId: string): Promise<void> {
-    // Verify task exists and user has access
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId);
-    const task = await this.prisma.task.findFirst({
-      where: isUuid ? { id: taskId } : { slug: taskId },
-      include: {
-        project: {
-          include: {
-            workspace: {
-              include: {
-                members: {
-                  where: { userId },
-                  select: { role: true },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-
-    // Check if user has access to the workspace
-    if (task.project.workspace.members.length === 0) {
-      throw new ForbiddenException('You do not have permission to modify labels in this project');
-    }
+    const task = await this.requireTaskChange(taskId, userId);
 
     try {
       await this.prisma.taskLabel.delete({
@@ -541,42 +441,15 @@ export class LabelsService {
       throw new BadRequestException('labelIds array cannot be empty');
     }
 
-    // Verify task exists and user has access
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId);
-    const task = await this.prisma.task.findFirst({
-      where: isUuid ? { id: taskId } : { slug: taskId },
-      include: {
-        project: {
-          include: {
-            workspace: {
-              include: {
-                members: {
-                  where: { userId },
-                  select: { role: true },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-
-    // Check if user has access to the workspace
-    if (task.project.workspace.members.length === 0) {
-      throw new ForbiddenException('You do not have permission to modify labels in this project');
-    }
+    const task = await this.requireTaskChange(taskId, userId);
 
     // Verify all labels exist and belong to the same workspace or are inherited
     const labels = await this.prisma.label.findMany({
       where: {
         id: { in: labelIds },
         OR: [
-          { project: { workspaceId: task.project.workspaceId } },
-          { workspaceLabels: { some: { workspaceId: task.project.workspaceId } } },
+          { project: { workspaceId: task.workspaceId } },
+          { workspaceLabels: { some: { workspaceId: task.workspaceId } } },
         ],
       },
       select: { id: true },
@@ -607,7 +480,7 @@ export class LabelsService {
         // Track used labels at the workspace level
         await tx.workspaceLabel.createMany({
           data: labelIds.map((labelId) => ({
-            workspaceId: task.project.workspaceId,
+            workspaceId: task.workspaceId,
             labelId,
           })),
           skipDuplicates: true,
@@ -617,34 +490,8 @@ export class LabelsService {
   }
 
   async getTaskLabels(taskId: string, userId: string): Promise<Label[]> {
-    // Verify task exists and user has access
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId);
-    const task = await this.prisma.task.findFirst({
-      where: isUuid ? { id: taskId } : { slug: taskId },
-      include: {
-        project: {
-          include: {
-            workspace: {
-              include: {
-                members: {
-                  where: { userId },
-                  select: { role: true },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-
-    // Check if user has access to the workspace
-    if (task.project.workspace.members.length === 0) {
-      throw new ForbiddenException('You do not have permission to view labels in this project');
-    }
+    const { task } = await this.accessControl.getTaskAccess(taskId, userId);
+    if (!task) throw new NotFoundException('Task not found');
 
     const taskLabels = await this.prisma.taskLabel.findMany({
       where: { taskId: task.id },

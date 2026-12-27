@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../../prisma/prisma.module';
+import { AccessControlService } from '../../common/access-control.utils';
 import { PublicWorkspacesController } from './controllers/public-projects.controller';
 import { PublicTasksController } from './controllers/public-tasks.controller';
 import { PublicSprintsController } from './controllers/public-sprints.controller';
@@ -32,6 +33,7 @@ import { S3Module } from '../storage/s3.module';
     PublicDataFilterService,
     ProjectChartsService,
     PublicSharedTasksService,
+    AccessControlService,
   ],
   exports: [
     PublicProjectsService,

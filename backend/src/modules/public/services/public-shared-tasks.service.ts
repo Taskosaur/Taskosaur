@@ -13,6 +13,7 @@ import {
 } from '../dto/public-shared-task.dto';
 import { ConfigService } from '@nestjs/config';
 import { StorageService } from '../../storage/storage.service';
+import { AccessControlService } from '../../../common/access-control.utils';
 
 @Injectable()
 export class PublicSharedTasksService {
@@ -20,7 +21,25 @@ export class PublicSharedTasksService {
     private prisma: PrismaService,
     private configService: ConfigService,
     private storageService: StorageService,
-  ) { }
+    private accessControl: AccessControlService,
+  ) {}
+
+  /**
+   * Resolve a task by the same rules as the task itself. Workspace membership
+   * alone does not reach a private project.
+   */
+  private async requireTask(
+    taskIdOrSlug: string,
+    userId: string,
+    toChange: boolean,
+  ): Promise<string> {
+    const access = await this.accessControl.getTaskAccess(taskIdOrSlug, userId);
+    if (!access.task) throw new NotFoundException('Task not found');
+    if (toChange && !access.canChange) {
+      throw new ForbiddenException('You do not have permission to share this task');
+    }
+    return access.task.id;
+  }
 
   /**
    * Create a new public share link for a task
@@ -29,40 +48,9 @@ export class PublicSharedTasksService {
     dto: CreatePublicTaskShareDto,
     userId: string,
   ): Promise<PublicTaskShareResponseDto> {
-    // Verify user has access to the task
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dto.taskId);
-    const task = await this.prisma.task.findFirst({
-      where: isUuid ? { id: dto.taskId } : { slug: dto.taskId },
-      include: {
-        project: {
-          include: {
-            members: {
-              where: { userId },
-            },
-            workspace: {
-              include: {
-                members: {
-                  where: { userId },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-
-    // Check if user has access (is project member or workspace member)
-    const hasAccess =
-      task.project.members.length > 0 ||
-      task.project.workspace.members.length > 0;
-
-    if (!hasAccess) {
-      throw new ForbiddenException('You do not have access to this task');
-    }
+    // A share link opens the task to anyone who has it, so creating one takes
+    // the same permission as changing the task.
+    const taskId = await this.requireTask(dto.taskId, userId, true);
 
     // Generate unique token
     const token = this.generateToken();
@@ -75,7 +63,7 @@ export class PublicSharedTasksService {
       data: {
         token,
         expiresAt,
-        taskId: task.id,
+        taskId,
         createdBy: userId,
       },
     });
@@ -175,44 +163,12 @@ export class PublicSharedTasksService {
     taskId: string,
     userId: string,
   ): Promise<PublicTaskShareResponseDto[]> {
-    // Verify user has access to the task
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId);
-    const task = await this.prisma.task.findFirst({
-      where: isUuid ? { id: taskId } : { slug: taskId },
-      include: {
-        project: {
-          include: {
-            members: {
-              where: { userId },
-            },
-            workspace: {
-              include: {
-                members: {
-                  where: { userId },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-
-    const hasAccess =
-      task.project.members.length > 0 ||
-      task.project.workspace.members.length > 0;
-
-    if (!hasAccess) {
-      throw new ForbiddenException('You do not have access to this task');
-    }
+    const resolvedTaskId = await this.requireTask(taskId, userId, false);
 
     // Get active shares (not revoked, not expired)
     const shares = await this.prisma.publicTaskShare.findMany({
       where: {
-        taskId: task.id,
+        taskId: resolvedTaskId,
         revokedAt: null,
         expiresAt: {
           gt: new Date(),
@@ -241,39 +197,14 @@ export class PublicSharedTasksService {
   async revokeShare(shareId: string, userId: string): Promise<void> {
     const share = await this.prisma.publicTaskShare.findUnique({
       where: { id: shareId },
-      include: {
-        task: {
-          include: {
-            project: {
-              include: {
-                members: {
-                  where: { userId },
-                },
-                workspace: {
-                  include: {
-                    members: {
-                      where: { userId },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
+      select: { taskId: true },
     });
 
     if (!share) {
       throw new NotFoundException('Share not found');
     }
 
-    const hasAccess =
-      share.task.project.members.length > 0 ||
-      share.task.project.workspace.members.length > 0;
-
-    if (!hasAccess) {
-      throw new ForbiddenException('You do not have access to this share');
-    }
+    await this.requireTask(share.taskId, userId, true);
 
     // Set revokedAt timestamp
     await this.prisma.publicTaskShare.update({
