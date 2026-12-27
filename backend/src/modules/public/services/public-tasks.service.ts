@@ -6,11 +6,21 @@ import {
 import { PrismaService } from '../../../prisma/prisma.service';
 import { PublicDataFilterService } from './public-data-filter.service';
 import { PublicTaskDto } from '../dto/public-task.dto';
+import { redactActivityValue } from '../../../common/redact-activity.util';
 import {
   ActivityType,
   TaskAttachment,
   TaskComment,
 } from '@prisma/client';
+
+/** Comments sent by mail record who received them. That is not for the public. */
+const COMMENT_MAIL_FIELDS = {
+  emailMessageId: true,
+  emailRecipients: true,
+  emailRecipientNames: true,
+} as const;
+
+type PublicTaskComment = Omit<TaskComment, keyof typeof COMMENT_MAIL_FIELDS>;
 
 export interface PublicTaskFilters {
   parentTaskId?: string;
@@ -124,6 +134,7 @@ export class PublicTasksService {
   async getPublicTask(taskId: string): Promise<any> {
     const task = await this.prisma.task.findUnique({
       where: { id: taskId },
+      omit: { emailThreadId: true, inboxMessageId: true },
       include: {
         project: {
           select: {
@@ -148,7 +159,6 @@ export class PublicTasksService {
             user: {
               select: {
                 id: true,
-                email: true,
                 firstName: true,
                 lastName: true,
                 avatar: true,
@@ -161,7 +171,6 @@ export class PublicTasksService {
             user: {
               select: {
                 id: true,
-                email: true,
                 firstName: true,
                 lastName: true,
                 avatar: true,
@@ -199,7 +208,6 @@ export class PublicTasksService {
                 user: {
                   select: {
                     id: true,
-                    email: true,
                     firstName: true,
                     lastName: true,
                     avatar: true,
@@ -212,7 +220,6 @@ export class PublicTasksService {
                 user: {
                   select: {
                     id: true,
-                    email: true,
                     firstName: true,
                     lastName: true,
                     avatar: true,
@@ -242,6 +249,7 @@ export class PublicTasksService {
           },
         },
         comments: {
+          omit: COMMENT_MAIL_FIELDS,
           include: {
             author: {
               select: {
@@ -492,7 +500,6 @@ export class PublicTasksService {
             id: true,
             firstName: true,
             lastName: true,
-            email: true,
             avatar: true,
           },
         },
@@ -527,8 +534,8 @@ export class PublicTasksService {
         description: activity.description,
         entityType: activity.entityType,
         entityId: activity.entityId,
-        oldValue: activity.oldValue,
-        newValue: activity.newValue,
+        oldValue: redactActivityValue(activity.oldValue, { emails: true }),
+        newValue: redactActivityValue(activity.newValue, { emails: true }),
         createdAt: activity.createdAt,
         user: activity.user,
         task: {
@@ -569,7 +576,7 @@ export class PublicTasksService {
     }
   }
 
-  async getPublicTaskComments(taskId?: string): Promise<TaskComment[]> {
+  async getPublicTaskComments(taskId?: string): Promise<PublicTaskComment[]> {
     if (!taskId) {
       throw new Error('Task ID is required');
     }
@@ -613,11 +620,11 @@ export class PublicTasksService {
      * ------------------------- */
     const comments = await this.prisma.taskComment.findMany({
       where: whereClause,
+      omit: COMMENT_MAIL_FIELDS,
       include: {
         author: {
           select: {
             id: true,
-            email: true,
             firstName: true,
             lastName: true,
             avatar: true,
@@ -631,6 +638,7 @@ export class PublicTasksService {
           },
         },
         replies: {
+          omit: COMMENT_MAIL_FIELDS,
           include: {
             author: {
               select: {
