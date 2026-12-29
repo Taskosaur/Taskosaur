@@ -516,10 +516,7 @@ export class UniversalSearchService {
     };
 
     if (!isElevated) {
-      whereClause.task.project.OR = [
-        { members: { some: { userId } } },
-        { workspace: { members: { some: { userId } } } },
-      ];
+      whereClause.task.project.AND = await this.accessControl.getReachableProjectFilter(userId);
     }
 
     const comments = await this.prisma.taskComment.findMany({
@@ -603,10 +600,7 @@ export class UniversalSearchService {
     };
 
     if (!isElevated) {
-      whereClause.project.OR = [
-        { members: { some: { userId } } },
-        { workspace: { members: { some: { userId } } } },
-      ];
+      whereClause.project.AND = await this.accessControl.getReachableProjectFilter(userId);
     }
 
     const sprints = await this.prisma.sprint.findMany({
@@ -682,10 +676,7 @@ export class UniversalSearchService {
     };
 
     if (!isElevated) {
-      whereClause.project.OR = [
-        { members: { some: { userId } } },
-        { workspace: { members: { some: { userId } } } },
-      ];
+      whereClause.project.AND = await this.accessControl.getReachableProjectFilter(userId);
     }
 
     const labels = await this.prisma.label.findMany({

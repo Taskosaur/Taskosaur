@@ -13,7 +13,7 @@ import {
   BulkCreateDependenciesDto,
 } from './dto/create-task-dependency.dto';
 import { UpdateTaskDependencyDto } from './dto/update-task-dependency.dto';
-import { TaskDependency, DependencyType, Prisma, Role } from '@prisma/client';
+import { TaskDependency, DependencyType, Prisma } from '@prisma/client';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -42,30 +42,18 @@ export class TaskDependenciesService {
     private accessControl: AccessControlService,
   ) {}
 
-  private async isSuperAdmin(userId: string): Promise<boolean> {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { role: true },
-    });
-    return user?.role === Role.SUPER_ADMIN;
-  }
-
   /**
-   * Projects the caller is a member of, directly or through the workspace or
-   * organization above them.
-   *
-   * Deliberately membership only. Single-task paths go through getTaskAccess,
-   * which also grants read access to a PUBLIC project's tasks, but a list
-   * endpoint that answers without any identifier should return the caller's own
-   * data and not everything the instance happens to publish.
+   * Tasks of the caller's own projects, and tasks they are named on, by the same
+   * rules as getTaskAccess. A PUBLIC project of a stranger can be opened, but a
+   * list that answers without any identifier should not return everything the
+   * instance happens to publish.
    */
-  private accessibleProjectFilter(userId: string): Prisma.ProjectWhereInput {
+  private async visibleTaskFilter(userId: string): Promise<Prisma.TaskWhereInput> {
     return {
       OR: [
-        { members: { some: { userId } } },
-        { workspace: { members: { some: { userId } } } },
-        { workspace: { organization: { members: { some: { userId } } } } },
-        { workspace: { organization: { ownerId: userId } } },
+        { project: await this.accessControl.getOwnProjectFilter(userId) },
+        { assignees: { some: { userId } } },
+        { reporters: { some: { userId } } },
       ],
     };
   }
@@ -219,15 +207,11 @@ export class TaskDependenciesService {
       // project id cannot be used to filter someone else's data into view.
       await this.accessControl.getProjectAccess(projectId, userId);
       where = { dependentTask: { projectId } };
-    } else if (await this.isSuperAdmin(userId)) {
-      where = {};
     } else {
       // Without a filter this returned every organization's rows, each with the
       // creator's email address. Both ends must now be visible to the caller.
-      const project = this.accessibleProjectFilter(userId);
-      where = {
-        AND: [{ dependentTask: { project } }, { blockingTask: { project } }],
-      };
+      const visible = await this.visibleTaskFilter(userId);
+      where = { AND: [{ dependentTask: visible }, { blockingTask: visible }] };
     }
 
     return this.prisma.taskDependency.findMany({
@@ -285,9 +269,7 @@ export class TaskDependenciesService {
 
     // The rows carry the title and status of the task at the other end, so the
     // other end is scoped too rather than taken on trust from the link.
-    const otherEnd = (await this.isSuperAdmin(userId))
-      ? undefined
-      : { project: this.accessibleProjectFilter(userId) };
+    const otherEnd = await this.visibleTaskFilter(userId);
 
     const [dependsOn, blocks] = await Promise.all([
       this.prisma.taskDependency.findMany({
@@ -324,9 +306,7 @@ export class TaskDependenciesService {
   async getBlockedTasks(taskId: string, userId: string): Promise<TaskDependency[]> {
     const task = await this.assertTaskAccess(taskId, userId, false);
 
-    const otherEnd = (await this.isSuperAdmin(userId))
-      ? undefined
-      : { project: this.accessibleProjectFilter(userId) };
+    const otherEnd = await this.visibleTaskFilter(userId);
 
     return this.prisma.taskDependency.findMany({
       where: { blockingTaskId: task.id, dependentTask: otherEnd },

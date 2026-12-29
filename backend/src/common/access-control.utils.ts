@@ -654,6 +654,28 @@ export class AccessControlService {
   }
 
   /**
+   * Like getReachableProjectFilter, for lists that name no organization,
+   * workspace or project. It leaves out PUBLIC projects of organizations and
+   * workspaces the user has no part in: they may be opened, but are not theirs.
+   */
+  async getOwnProjectFilter(userId: string): Promise<Prisma.ProjectWhereInput> {
+    if (await this.checkSuperAdmin(userId)) return {};
+    return {
+      AND: [
+        {
+          OR: [
+            { members: { some: { userId } } },
+            { workspace: { members: { some: { userId } } } },
+            { workspace: { organization: { members: { some: { userId } } } } },
+            { workspace: { organization: { ownerId: userId } } },
+          ],
+        },
+        await this.getReachableProjectFilter(userId),
+      ],
+    };
+  }
+
+  /**
    * The tasks a bulk operation may even consider for this user. Each one is still
    * checked on its own before it is changed; this only keeps a request for "all"
    * tasks from walking, and then naming, tasks that belong to other tenants.

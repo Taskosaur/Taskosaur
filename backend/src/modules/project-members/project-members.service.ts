@@ -15,6 +15,7 @@ import {
   ProjectVisibility,
   Prisma,
 } from '@prisma/client';
+import { AccessControlService } from 'src/common/access-control.utils';
 import { assertAssignableMemberRole } from 'src/common/member-role.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateProjectMemberDto, InviteProjectMemberDto } from './dto/create-project-member.dto';
@@ -25,7 +26,10 @@ export class ProjectMembersService {
   private readonly logger = new Logger(ProjectMembersService.name);
   private readonly uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private accessControl: AccessControlService,
+  ) {}
 
   private validateUuid(id: string, name: string = 'ID') {
     if (!id || !this.uuidRegex.test(id)) {
@@ -344,30 +348,15 @@ export class ProjectMembersService {
       }
     }
 
-    const actorForScope = projectId
-      ? null
-      : await this.prisma.user.findFirst({
-          where: { id: requestUserId },
-          select: { role: true },
-        });
-    const isSuperAdminScope = actorForScope?.role === OrganizationRole.SUPER_ADMIN;
-
     const whereClause: any = {};
 
     if (projectId) {
       whereClause.projectId = projectId;
-    } else if (!isSuperAdminScope) {
-      // No project filter was supplied. Restrict the listing to projects the
-      // caller actually participates in (as a project member or a member of
-      // the project's workspace). Without this, omitting projectId bypassed
-      // the authorization block above and returned every project's members
-      // (with PII) across all organizations.
-      whereClause.project = {
-        OR: [
-          { members: { some: { userId: requestUserId } } },
-          { workspace: { members: { some: { userId: requestUserId } } } },
-        ],
-      };
+    } else {
+      // No project filter was supplied, so the block above did not run. The
+      // members of a project, with their addresses, are listed only for projects
+      // of the caller's own that the caller may open.
+      whereClause.project = await this.accessControl.getOwnProjectFilter(requestUserId);
     }
 
     if (search && search.trim()) {
@@ -479,14 +468,16 @@ export class ProjectMembersService {
       throw new ForbiddenException('You are not authorized to view members in this workspace');
     }
 
+    // Being in the workspace, or the organization around it, does not open its
+    // private projects, so their member lists stay out as well.
+    const project: Prisma.ProjectWhereInput = {
+      AND: [{ workspaceId }, await this.accessControl.getReachableProjectFilter(requestUserId)],
+    };
+
     const users = await this.prisma.user.findMany({
       where: {
         projectMembers: {
-          some: {
-            project: {
-              workspaceId,
-            },
-          },
+          some: { project },
         },
       },
       select: {
@@ -499,11 +490,7 @@ export class ProjectMembersService {
         status: true,
         lastLoginAt: true,
         projectMembers: {
-          where: {
-            project: {
-              workspaceId,
-            },
-          },
+          where: { project },
           select: {
             id: true,
             projectId: true,
