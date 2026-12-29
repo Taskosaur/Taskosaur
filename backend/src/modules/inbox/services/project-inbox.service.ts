@@ -71,6 +71,17 @@ export class ProjectInboxService {
     return project !== null;
   }
 
+  /** The first of these people who may be assigned a task of the project. */
+  async firstAssignable(
+    projectId: string,
+    userIds: (string | null | undefined)[],
+  ): Promise<string | null> {
+    for (const userId of userIds) {
+      if (userId && (await this.isAssignable(projectId, userId))) return userId;
+    }
+    return null;
+  }
+
   private async assertAssignable(projectId: string, userId?: string | null): Promise<void> {
     if (userId && !(await this.isAssignable(projectId, userId))) {
       throw new BadRequestException('The default assignee must be a member of this project');
@@ -444,11 +455,9 @@ export class ProjectInboxService {
     }
 
     // Checked again here: the person may have left since the inbox was set up.
-    const { defaultAssigneeId } = message.projectInbox;
-    const assigneeId =
-      defaultAssigneeId && (await this.isAssignable(projectId, defaultAssigneeId))
-        ? defaultAssigneeId
-        : null;
+    const assigneeId = await this.firstAssignable(projectId, [
+      message.projectInbox.defaultAssigneeId,
+    ]);
 
     // Create new task
     const { taskNumber, projectSlug } = await this.getNextTaskNumber(

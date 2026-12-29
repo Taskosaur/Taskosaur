@@ -24,6 +24,7 @@ import { Readable } from 'stream';
 import { StorageService } from 'src/modules/storage/storage.service';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { EmailReplyService } from './email-reply.service';
+import { ProjectInboxService } from './project-inbox.service';
 
 interface EmailMessage {
   messageId: string;
@@ -62,6 +63,7 @@ export class EmailSyncService {
     private storageService: StorageService,
     @Inject(forwardRef(() => EmailReplyService))
     private emailReplyService: EmailReplyService,
+    private projectInboxService: ProjectInboxService,
   ) {}
 
   @Cron(CronExpression.EVERY_5_MINUTES)
@@ -1125,14 +1127,23 @@ export class EmailSyncService {
 
       // Aggregate rule results
       const rulePriority = ruleResults[0]?.priority || inbox.defaultPriority;
-      const ruleAssignee = ruleResults[0]?.assigneeId || inbox.defaultAssigneeId;
+      const assigneeId = await this.projectInboxService.firstAssignable(String(inbox.projectId), [
+        ruleResults[0]?.assigneeId,
+        inbox.defaultAssigneeId as string | null,
+      ]);
       const ruleTaskType = ruleResults[0]?.taskType || inbox.defaultTaskType;
-      const ruleLabels = ruleResults
-        .flatMap((r) => r.labelIds)
-        .filter((id): id is string => Boolean(id)); // Combine all labels from all rules
+      // Combine the labels of all rules, keeping only labels of this project
+      const requestedLabels = new Set(ruleResults.flatMap((r) => r.labelIds));
+      const projectLabels = requestedLabels.size
+        ? await this.prisma.label.findMany({
+            where: { projectId: inbox.projectId },
+            select: { id: true },
+          })
+        : [];
+      const labelIds = projectLabels.map(({ id }) => id).filter((id) => requestedLabels.has(id));
 
       this.logger.log(
-        `Creating task with rule data: priority=${String(rulePriority)}, assignee=${String(ruleAssignee)}, taskType=${String(ruleTaskType)}, labels=[${ruleLabels.join(', ')}]`,
+        `Creating task with rule data: priority=${String(rulePriority)}, assignee=${String(assigneeId)}, taskType=${String(ruleTaskType)}, labels=[${labelIds.join(', ')}]`,
       );
 
       const taskData: any = {
@@ -1151,19 +1162,19 @@ export class EmailSyncService {
         startDate: now,
         dueDate,
         reporters: {
-          connect: [{ id: repoterId || inbox.defaultAuthorId }],
+          create: [{ userId: repoterId || inbox.defaultAuthorId }],
         },
       };
-      if (ruleAssignee) {
+      if (assigneeId) {
         taskData.assignees = {
-          connect: { id: ruleAssignee },
+          create: [{ userId: assigneeId }],
         };
       }
 
       // Add all labels from all matching rules
-      if (ruleLabels.length > 0) {
+      if (labelIds.length > 0) {
         taskData.labels = {
-          connect: ruleLabels.map((labelId) => ({ id: labelId })),
+          create: labelIds.map((labelId) => ({ labelId })),
         };
       }
 
