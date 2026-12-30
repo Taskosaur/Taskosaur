@@ -43,22 +43,6 @@ export class TaskDependenciesService {
   ) {}
 
   /**
-   * Tasks of the caller's own projects, and tasks they are named on, by the same
-   * rules as getTaskAccess. A PUBLIC project of a stranger can be opened, but a
-   * list that answers without any identifier should not return everything the
-   * instance happens to publish.
-   */
-  private async visibleTaskFilter(userId: string): Promise<Prisma.TaskWhereInput> {
-    return {
-      OR: [
-        { project: await this.accessControl.getOwnProjectFilter(userId) },
-        { assignees: { some: { userId } } },
-        { reporters: { some: { userId } } },
-      ],
-    };
-  }
-
-  /**
    * Resolves a task by id or slug and confirms the caller may see it. Throws
    * NotFoundException for an unknown task and ForbiddenException when the
    * caller has no access, so an id from another tenant cannot be used as a
@@ -210,7 +194,7 @@ export class TaskDependenciesService {
     } else {
       // Without a filter this returned every organization's rows, each with the
       // creator's email address. Both ends must now be visible to the caller.
-      const visible = await this.visibleTaskFilter(userId);
+      const visible = await this.accessControl.getOwnTaskFilter(userId);
       where = { AND: [{ dependentTask: visible }, { blockingTask: visible }] };
     }
 
@@ -269,7 +253,7 @@ export class TaskDependenciesService {
 
     // The rows carry the title and status of the task at the other end, so the
     // other end is scoped too rather than taken on trust from the link.
-    const otherEnd = await this.visibleTaskFilter(userId);
+    const otherEnd = await this.accessControl.getOwnTaskFilter(userId);
 
     const [dependsOn, blocks] = await Promise.all([
       this.prisma.taskDependency.findMany({
@@ -306,7 +290,7 @@ export class TaskDependenciesService {
   async getBlockedTasks(taskId: string, userId: string): Promise<TaskDependency[]> {
     const task = await this.assertTaskAccess(taskId, userId, false);
 
-    const otherEnd = await this.visibleTaskFilter(userId);
+    const otherEnd = await this.accessControl.getOwnTaskFilter(userId);
 
     return this.prisma.taskDependency.findMany({
       where: { blockingTaskId: task.id, dependentTask: otherEnd },

@@ -422,4 +422,24 @@ describe('Private project data on read routes (e2e)', () => {
       expect((await read(owner, path)).text).toContain(hidden.marker);
     }
   });
+
+  it('shows a super admin dependencies of projects they are not a member of', async () => {
+    const admin = await prisma.user.update({
+      where: { id: (await makeUser('admin')).id },
+      data: { role: Role.SUPER_ADMIN },
+    });
+    const bearer = `Bearer ${jwt.sign({ sub: admin.id, email: admin.email, role: admin.role })}`;
+    const read = (path: string) =>
+      request(app.getHttpServer())
+        .get(`/api/task-dependencies${path}`)
+        .set('Authorization', bearer)
+        .expect(200);
+    expect((await read('')).text).toContain(hidden.ids.taskId);
+    const ofTask = await read(`/task/${hidden.ids.taskId}`);
+    expect(ofTask.body.dependsOn.map((row) => row.blockingTaskId)).toContain(
+      hidden.ids.secondTaskId,
+    );
+    const blocked = await read(`/task/${hidden.ids.secondTaskId}/blocked`);
+    expect(blocked.body.map((row) => row.dependentTaskId)).toContain(hidden.ids.taskId);
+  });
 });

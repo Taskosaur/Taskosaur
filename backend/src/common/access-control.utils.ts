@@ -640,6 +640,8 @@ export class AccessControlService {
   /**
    * The projects this user can open, by the same rules as getProjectAccess. For
    * filtering lists that sit inside an organization or workspace already checked.
+   * Empty for a super admin, so never put it inside an OR: Prisma drops an empty
+   * condition there, which leaves only the other branches.
    */
   async getReachableProjectFilter(userId: string): Promise<Prisma.ProjectWhereInput> {
     if (await this.checkSuperAdmin(userId)) return {};
@@ -671,6 +673,18 @@ export class AccessControlService {
           ],
         },
         await this.getReachableProjectFilter(userId),
+      ],
+    };
+  }
+
+  /** Tasks of the user's own projects, and tasks they are named on. */
+  async getOwnTaskFilter(userId: string): Promise<Prisma.TaskWhereInput> {
+    if (await this.checkSuperAdmin(userId)) return {};
+    return {
+      OR: [
+        { project: await this.getOwnProjectFilter(userId) },
+        { assignees: { some: { userId } } },
+        { reporters: { some: { userId } } },
       ],
     };
   }
