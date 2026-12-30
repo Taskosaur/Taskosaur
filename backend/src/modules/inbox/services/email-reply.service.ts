@@ -1,7 +1,14 @@
-import { Injectable, BadRequestException, Logger, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  ForbiddenException,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { describeMailError, resolveMailTarget } from '../../../common/safe-mail-host';
 import { buildSmtpOptions } from './smtp-options';
+import { AccessControlService } from '../../../common/access-control.utils';
 import { CryptoService } from '../../../common/crypto.service';
 import { EmailAccount } from '@prisma/client';
 import * as nodemailer from 'nodemailer';
@@ -35,12 +42,32 @@ export class EmailReplyService {
   constructor(
     private prisma: PrismaService,
     private crypto: CryptoService,
+    private accessControl: AccessControlService,
   ) {}
 
   private decodeHtml(html: string): string {
     return decode(html);
   }
 
+  /**
+   * Sending uses the project's mail account and returns the addresses it wrote
+   * to, so it takes the same permission as posting the comment.
+   */
+  async assertCanSendComment(taskIdOrSlug: string, commentId: string, userId: string) {
+    const access = await this.accessControl.getTaskAccess(taskIdOrSlug, userId);
+    if (!access.canChange) {
+      throw new ForbiddenException('You do not have permission to send email from this task');
+    }
+    const comment = await this.prisma.taskComment.findUnique({
+      where: { id: commentId },
+      select: { taskId: true },
+    });
+    if (!comment || comment.taskId !== access.task?.id) {
+      throw new NotFoundException('Comment not found');
+    }
+  }
+
+  /** Does not check who is asking: callers do, see assertCanSendComment. */
   async sendCommentAsEmail(commentId: string) {
     const comment = await this.prisma.taskComment.findUnique({
       where: { id: commentId },

@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
+import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { EmailReplyService } from '../services/email-reply.service';
 
 @ApiTags('Task Comments - Email Integration')
@@ -44,7 +45,16 @@ export class TaskCommentEmailController {
     status: HttpStatus.NOT_FOUND,
     description: 'Comment or task not found',
   })
-  async sendCommentAsEmail(@Param('taskId') taskId: string, @Param('commentId') commentId: string) {
+  @ApiResponse({
+    status: HttpStatus.FORBIDDEN,
+    description: 'The caller may not edit this task',
+  })
+  async sendCommentAsEmail(
+    @Param('taskId') taskId: string,
+    @Param('commentId') commentId: string,
+    @CurrentUser() user: any,
+  ) {
+    await this.emailReply.assertCanSendComment(taskId, commentId, user.id as string);
     try {
       const result = await this.emailReply.sendCommentAsEmail(commentId);
       return {

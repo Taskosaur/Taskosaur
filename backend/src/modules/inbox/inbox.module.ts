@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AccessControlService } from '../../common/access-control.utils';
 import { CryptoService } from '../../common/crypto.service';
 import { S3UploadService } from '../../common/s3-upload.service';
 
@@ -32,6 +33,7 @@ import { S3Service } from '../storage/s3.service';
   providers: [
     PrismaService,
     CryptoService,
+    AccessControlService,
     S3UploadService,
     ProjectInboxService,
     EmailSyncService,
