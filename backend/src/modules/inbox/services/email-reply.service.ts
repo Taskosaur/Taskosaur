@@ -8,6 +8,7 @@ import {
 import { PrismaService } from '../../../prisma/prisma.service';
 import { describeMailError, resolveMailTarget } from '../../../common/safe-mail-host';
 import { buildSmtpOptions } from './smtp-options';
+import { EmailSyncUtils } from '../utils/email-sync.utils';
 import { AccessControlService } from '../../../common/access-control.utils';
 import { CryptoService } from '../../../common/crypto.service';
 import { EmailAccount } from '@prisma/client';
@@ -125,10 +126,12 @@ export class EmailReplyService {
       const emailMessageId = this.generateMessageId();
       const htmlContent = sanitizeHtml(convertMarkdownToHtml(comment.content));
 
+      const { to, cc } = this.replyRecipients(inboxMessage, account);
+
       const mailOptions = {
         from: this.formatSenderAddress(comment.author, account),
-        to: inboxMessage.fromEmail,
-        cc: inboxMessage.ccEmails?.length ? inboxMessage.ccEmails.join(',') : undefined,
+        to: to.join(','),
+        cc: cc.length ? cc.join(',') : undefined,
         subject: `Re: ${inboxMessage.subject}`,
         html: htmlContent,
         inReplyTo: inboxMessage.messageId,
@@ -164,7 +167,7 @@ export class EmailReplyService {
         data: {
           emailMessageId,
           sentAsEmail: true,
-          emailRecipients: [inboxMessage.fromEmail, ...inboxMessage.ccEmails],
+          emailRecipients: [...to, ...cc],
           emailSentAt: new Date(),
         },
       });
@@ -172,7 +175,7 @@ export class EmailReplyService {
       return {
         success: true,
         messageId: info.messageId,
-        recipients: [inboxMessage.fromEmail, ...inboxMessage.ccEmails],
+        recipients: [...to, ...cc],
       };
     } catch (error) {
       this.logger.error(`Failed to send email for comment ${commentId}:`, error.message);
@@ -311,6 +314,21 @@ export class EmailReplyService {
     }
     const password = this.crypto.decrypt(account.smtpPassword);
     return nodemailer.createTransport(await buildSmtpOptions(account, password));
+  }
+
+  /**
+   * A thread this project started has the project's own address as its sender, so
+   * a follow-up goes to the people it was addressed to instead.
+   */
+  private replyRecipients(
+    message: { fromEmail: string; toEmails: string[]; ccEmails: string[] },
+    account: EmailAccount,
+  ): { to: string[]; cc: string[] } {
+    const address = (value: string) => EmailSyncUtils.extractEmail(value).toLowerCase();
+    const isOwn = address(message.fromEmail) === account.emailAddress.toLowerCase();
+    const to = isOwn && message.toEmails.length ? message.toEmails : [message.fromEmail];
+    const addressed = new Set(to.map(address));
+    return { to, cc: message.ccEmails.filter((value) => !addressed.has(address(value))) };
   }
 
   private formatSenderAddress(author: any, account: EmailAccount): string {

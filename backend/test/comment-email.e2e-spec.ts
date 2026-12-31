@@ -184,4 +184,32 @@ describe('Sending a comment as email (e2e)', () => {
     }
     expect(sendMail).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps writing to the creator of a task that did not start from an email', async () => {
+    const first = await prisma.task.findUniqueOrThrow({ where: { id: taskId } });
+    const task = await prisma.task.create({
+      data: {
+        title: 'Not from email',
+        slug: `plain-${uid()}`,
+        taskNumber: 4,
+        projectId,
+        statusId: first.statusId,
+        createdBy: owner.id,
+        allowEmailReplies: true,
+        reporters: { create: [{ userId: owner.id }, { userId: member.id }] },
+      },
+    });
+    for (let n = 0; n < 3; n++) {
+      const comment = await prisma.taskComment.create({
+        data: { content: `Update ${n}`, taskId: task.id, authorId: member.id },
+      });
+      const res = await send(member, task.id, comment.id).expect(201);
+      expect(res.body.recipients[0]).toBe(owner.email);
+      expect(sendMail.mock.calls[n][0].to).toBe(owner.email);
+      const stored = await prisma.taskComment.findUniqueOrThrow({ where: { id: comment.id } });
+      expect(stored.emailRecipients).toEqual(res.body.recipients);
+      // Later mails copy the reporters, without naming the creator twice.
+      if (n > 0) expect(sendMail.mock.calls[n][0].cc).toBe(member.email);
+    }
+  });
 });
