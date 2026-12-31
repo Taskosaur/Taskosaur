@@ -411,12 +411,14 @@ export class AuthController {
   async oidcLogin(@Res() res: Response) {
     const { url, state, nonce } = await this.oidcService.getAuthorizationUrl();
 
-    // Store state and nonce in secure httpOnly cookies
+    // Store state and nonce in secure httpOnly cookies. The provider sends the
+    // browser back from its own site, and a strict cookie is left out of that
+    // request, so these have to be lax.
     const isProduction = process.env.NODE_ENV === 'production';
     const cookieOpts = {
       httpOnly: true,
       maxAge: 600000,
-      sameSite: 'strict' as const,
+      sameSite: 'lax' as const,
       secure: isProduction,
     };
     res.cookie('oidc_state', state, cookieOpts);
